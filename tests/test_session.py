@@ -1,0 +1,103 @@
+"""Tests for session persistence and slash commands."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from clis.agent.session_agent import AgentEvent, SessionAgent
+from clis.session.manager import SessionManager
+from clis.session.models import Session
+from clis.session.store import SessionStore
+from clis.tui.commands import list_help, parse_slash, resolve
+from clis.tui.terminal import detect_terminal, is_tty, warp_hint_message
+
+
+def test_session_store_roundtrip(tmp_path: Path):
+    store = SessionStore(base_dir=tmp_path)
+    session = Session(cwd="/tmp/project", id="abc123def456")
+    session.add_message("user", "hello")
+    session.add_message("assistant", "hi there")
+    store.save(session)
+
+    loaded = store.load("abc123def456")
+    assert loaded is not None
+    assert loaded.id == "abc123def456"
+    assert loaded.cwd == "/tmp/project"
+    assert len(loaded.messages) == 2
+    assert loaded.messages[0].content == "hello"
+    assert loaded.title == "hello"
+
+
+def test_session_manager_continue_latest(tmp_path: Path):
+    store = SessionStore(base_dir=tmp_path)
+    manager = SessionManager(store=store)
+    first = manager.create(cwd="/a")
+    first.add_message("user", "first")
+    manager.save(first)
+
+    second = manager.create(cwd="/b")
+    second.add_message("user", "second")
+    manager.save(second)
+
+    latest = manager.continue_latest()
+    assert latest.id == second.id
+
+
+def test_session_recent_context():
+    session = Session()
+    session.add_message("user", "list files")
+    session.add_message("assistant", "done listing")
+    ctx = session.recent_context()
+    assert "USER: list files" in ctx
+    assert "ASSISTANT: done listing" in ctx
+
+
+def test_parse_slash_commands():
+    assert parse_slash("hello") is None
+    assert parse_slash("/help") == ("help", "")
+    assert parse_slash("/resume abc123") == ("resume", "abc123")
+    assert parse_slash("/") == ("help", "")
+    assert resolve("exit") is not None
+    assert resolve("nope") is None
+    help_text = list_help()
+    assert "/help" in help_text
+    assert "/exit" in help_text
+
+
+def test_session_agent_cancel_flag():
+    agent = SessionAgent.__new__(SessionAgent)
+    import threading
+
+    agent._cancel = threading.Event()
+    assert agent.cancelled is False
+    agent.cancel()
+    assert agent.cancelled is True
+    agent.reset_cancel()
+    assert agent.cancelled is False
+
+
+def test_agent_event_defaults():
+    event = AgentEvent(type="done", content="ok")
+    assert event.type == "done"
+    assert event.meta == {}
+
+
+def test_terminal_helpers():
+    info = detect_terminal()
+    assert info.name
+    assert isinstance(info.is_warp, bool)
+    assert isinstance(is_tty(), bool)
+    assert "Warp" in warp_hint_message() or "Mouse" in warp_hint_message()
+
+
+def test_run_migration_stub():
+    from click.testing import CliRunner
+    from clis.cli_commands.run_cli import run
+
+    runner = CliRunner()
+    result = runner.invoke(run, ["show files"])
+    assert result.exit_code == 2
+    assert "removed" in result.output.lower() or "removed" in (result.stderr or "").lower() or "clis -p" in result.output or "clis -p" in (result.stderr or "")
