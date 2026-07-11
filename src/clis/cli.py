@@ -1174,26 +1174,86 @@ You MUST respond in JSON format:
 @click.option("--verbose", "-v", is_flag=True, help="Enable verbose output")
 @click.option("--minimal", is_flag=True, help="Minimal output")
 @click.option("--debug", is_flag=True, help="Enable debug output")
+@click.option(
+    "-p",
+    "--print",
+    "print_query",
+    type=str,
+    default=None,
+    help="Run one headless query and print the result (non-interactive)",
+)
+@click.option(
+    "--resume",
+    "resume_id",
+    type=str,
+    default=None,
+    help="Resume a session by id in the TUI",
+)
+@click.option(
+    "--continue",
+    "continue_session",
+    is_flag=True,
+    help="Continue the most recent session in the TUI",
+)
 @click.pass_context
-def main(ctx: click.Context, verbose: bool, minimal: bool, debug: bool) -> None:
+def main(
+    ctx: click.Context,
+    verbose: bool,
+    minimal: bool,
+    debug: bool,
+    print_query: Optional[str],
+    resume_id: Optional[str],
+    continue_session: bool,
+) -> None:
     """
-    CLIS - A programmable terminal assistant with Skill-based SOP execution.
-    
-    Use natural language to execute terminal commands safely and efficiently.
-    
+    CLIS - AI coding agent for the terminal.
+
+    Run `clis` to open the interactive TUI.
+    Use `clis -p \"query\"` for headless one-shot runs (scripts/CI).
+
     Examples:
-        clis run "show system information"
-        clis run "commit code with message: fix bug"
-        clis run "find all Python files"
+        clis
+        clis --continue
+        clis --resume abc123
+        clis -p "list Python files in src"
     """
     # Store global options in context
     ctx.ensure_object(dict)
     ctx.obj["verbose"] = verbose
     ctx.obj["minimal"] = minimal
     ctx.obj["debug"] = debug
-    
-    if ctx.invoked_subcommand is None:
-        click.echo(ctx.get_help())
+
+    if ctx.invoked_subcommand is not None:
+        return
+
+    # Headless one-shot
+    if print_query is not None:
+        from clis.tui.print_runner import run_print
+
+        code = run_print(print_query, verbose=verbose or debug)
+        sys.exit(code)
+
+    # Interactive TUI
+    from clis.session.manager import SessionManager
+    from clis.tui import launch_tui
+
+    session_manager = SessionManager()
+    session = None
+    if resume_id:
+        try:
+            session = session_manager.resume(resume_id)
+        except FileNotFoundError:
+            click.echo(f"Error: Session not found: {resume_id}", err=True)
+            sys.exit(1)
+    elif continue_session:
+        session = session_manager.continue_latest()
+
+    config_manager = ConfigManager()
+    if not config_manager.config_exists():
+        click.echo("Warning: Configuration not found. Please run 'clis init' first.", err=True)
+        sys.exit(1)
+
+    launch_tui(session=session, config_manager=config_manager)
 
 
 # Import CLI command modules
@@ -1207,8 +1267,8 @@ from clis.cli_commands import (
     init,
 )
 
-# Register all command groups and commands
-main.add_command(run)           # clis run
+# Register admin commands (run is a migration stub only)
+main.add_command(run)           # migration stub → exit 2
 main.add_command(memory_cli)    # clis memory
 main.add_command(config_cli)    # clis config
 main.add_command(skill_cli)     # clis skill
