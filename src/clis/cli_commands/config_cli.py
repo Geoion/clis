@@ -34,8 +34,15 @@ def show_config() -> None:
         llm_table.add_column("Key", style="cyan")
         llm_table.add_column("Value", style="green")
         
+        from clis.config.profiles import thinking_level_label
+
         llm_table.add_row("Provider", llm_config.provider)
         llm_table.add_row("Model", llm_config.model.name)
+        llm_table.add_row(
+            "Thinking",
+            thinking_level_label(llm_config.model.reasoning_effort or "high"),
+        )
+        llm_table.add_row("Hide thinking", str(llm_config.model.hide_thinking).lower())
         llm_table.add_row("Temperature", str(llm_config.model.temperature))
         llm_table.add_row("Max Tokens", str(llm_config.model.max_tokens))
         llm_table.add_row("Context Window", str(llm_config.model.context.window_size))
@@ -59,6 +66,23 @@ def show_config() -> None:
         console.print(f"[red]Error loading configuration: {e}[/red]")
 
 
+@config_cli.command(name="list")
+def list_config() -> None:
+    """List the settings used by /config and /effort."""
+    from clis.config.profiles import thinking_level_label
+
+    cfg = ConfigManager().load_llm_config()
+    rows = (
+        ("provider", cfg.provider),
+        ("model.name", cfg.model.name),
+        ("model.reasoning_effort", thinking_level_label(cfg.model.reasoning_effort or "high")),
+        ("model.hide_thinking", str(cfg.model.hide_thinking).lower()),
+        ("model.temperature", cfg.model.temperature),
+    )
+    for key, value in rows:
+        click.echo(f"{key:<24} {value}")
+
+
 @config_cli.command(name="get")
 @click.argument("key")
 def get_config(key: str) -> None:
@@ -68,50 +92,78 @@ def get_config(key: str) -> None:
         clis config get llm.provider
         clis config get safety.max_iterations
     """
+    from clis.config.profiles import thinking_level_label
+
     config_manager = ConfigManager()
-    
     try:
-        # Parse key (e.g., "llm.provider" -> config="llm", key="provider")
-        parts = key.split(".", 1)
-        
-        if len(parts) == 1:
-            click.echo(f"Error: Key must be in format 'config.key' (e.g., 'llm.provider')")
-            return
-        
-        config_name, config_key = parts
-        
-        if config_name == "llm":
-            config = config_manager.load_llm_config()
-            value = getattr(config, config_key, None)
-        elif config_name == "safety":
-            config = config_manager.load_safety_config()
-            value = getattr(config, config_key, None)
-        else:
-            click.echo(f"Unknown config: {config_name}")
-            return
-        
-        if value is not None:
-            click.echo(f"{key} = {value}")
-        else:
-            click.echo(f"Key not found: {key}")
-            
-    except Exception as e:
-        click.echo(f"Error: {e}")
+        value = config_manager.get_config_value(key)
+        if key.endswith("reasoning_effort"):
+            value = thinking_level_label(str(value or "high"))
+        click.echo(f"{key} = {value}")
+    except KeyError as exc:
+        click.echo(f"Error: {exc}", err=True)
+        raise SystemExit(1)
+    except Exception as exc:
+        click.echo(f"Error: {exc}", err=True)
+        raise SystemExit(1)
 
 
 @config_cli.command(name="set")
 @click.argument("key")
 @click.argument("value")
-def set_config(key: str, value: str) -> None:
-    """Set a configuration value
-    
+@click.option("--restart", is_flag=True, help="Relaunch Strata or Unsloth when the setting is launch-scoped")
+def set_config(key: str, value: str, restart: bool) -> None:
+    """Set a configuration value and write ~/.clis/config.
+
     Examples:
-        clis config set llm.temperature 0.7
-        clis config set safety.max_iterations 50
+        clis config set llm.model.temperature 1.0
+        clis config set llm.model.reasoning_effort off
+        clis config set llm.provider strata
+        clis config set llm.runtime.context 256k --restart
     """
-    click.echo(f"Setting {key} = {value}")
-    click.echo("[yellow]Note: Config modification is not yet implemented.[/yellow]")
-    click.echo("[dim]Please edit config files directly in ~/.clis/config/[/dim]")
+    from clis.agent.runtime_ctl import handle_runtime_command
+
+    config_manager = ConfigManager()
+    normalized = key[4:] if key.startswith("llm.") else key
+    launch_keys = {
+        "provider": "runtime",
+        "runtime.context": "context",
+        "runtime.model": "model",
+        "runtime.kv": "kv",
+        "runtime.port": "port",
+        "model.name": "model",
+        "model.context.desired_window": "context",
+    }
+    try:
+        if normalized in launch_keys and normalized != "provider":
+            command = launch_keys[normalized]
+            arg = value if not restart else f"{value} --restart"
+            result = handle_runtime_command(config_manager, command, arg)
+            click.echo(result.message)
+            if not result.ok:
+                raise SystemExit(1)
+            return
+        if normalized.endswith("reasoning_effort"):
+            from clis.config.profiles import save_thinking_level
+
+            label = save_thinking_level(config_manager, value)
+            click.echo(f"Set {key} = {label}")
+            return
+        if normalized == "provider":
+            if value not in {"ollama", "strata", "unsloth"}:
+                click.echo(
+                    "Error: CLIS only runs ollama, strata, or unsloth.",
+                    err=True,
+                )
+                raise SystemExit(1)
+            result = handle_runtime_command(config_manager, "runtime", value)
+            click.echo(result.message)
+            return
+        config_manager.set_config_value(key, value)
+        click.echo(f"Set {key} = {value}")
+    except (KeyError, ValueError, TypeError) as exc:
+        click.echo(f"Error: {exc}", err=True)
+        raise SystemExit(1)
 
 
 @config_cli.command(name="reset")
