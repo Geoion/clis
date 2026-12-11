@@ -1,4 +1,4 @@
-"""Filesystem persistence for sessions under ~/.clis/sessions/."""
+"""Filesystem persistence for sessions under ``~/.clis/sessions/``."""
 
 from __future__ import annotations
 
