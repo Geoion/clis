@@ -2,11 +2,13 @@
 Ollama LLM provider implementation.
 """
 
-from typing import Any, Dict, Generator, Optional
+from typing import Any, Dict, Generator, List, Optional
 
 import requests
 
 from clis.agent.providers.base import LLMProvider
+from clis.agent.providers.chat_types import ChatMessage, ChatResult
+from clis.agent.providers.payloads import ollama_chat_payload, parse_ollama_chat
 from clis.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -22,6 +24,11 @@ class OllamaProvider(LLMProvider):
         temperature: float = 0.1,
         max_tokens: int = 2000,
         timeout: int = 30,
+        num_ctx: Optional[int] = None,
+        top_p: Optional[float] = None,
+        top_k: Optional[int] = None,
+        think: Optional[bool] = None,
+        keep_alive: str = "30m",
     ):
         """
         Initialize Ollama provider.
@@ -34,6 +41,13 @@ class OllamaProvider(LLMProvider):
             timeout: Request timeout in seconds
         """
         super().__init__(None, base_url, model, temperature, max_tokens, timeout)
+        self.num_ctx = num_ctx
+        self.top_p = top_p
+        self.top_k = top_k
+        self.think = think
+        self.keep_alive = keep_alive
+        self.last_prompt_tokens = 0
+        self.last_eval_duration_ms = 0
         
         # Check if Ollama is running
         try:
@@ -64,56 +78,83 @@ class OllamaProvider(LLMProvider):
         Returns:
             Generated text
         """
-        temp = temperature if temperature is not None else self.temperature
-        max_tok = max_tokens if max_tokens is not None else self.max_tokens
-        
-        # Build request payload
-        payload: Dict[str, Any] = {
-            "model": self.model,
-            "prompt": prompt,
-            "stream": False,
-            "options": {
-                "temperature": temp,
-                "num_predict": max_tok,
-            },
-        }
-        
+        messages: List[ChatMessage] = []
         if system_prompt:
-            payload["system"] = system_prompt
-        
-        logger.debug(f"Calling Ollama API with model {self.model}")
-        logger.debug(f"Temperature: {temp}, Max tokens: {max_tok}")
-        
+            messages.append(ChatMessage(role="system", content=system_prompt))
+        messages.append(ChatMessage(role="user", content=prompt))
+        if max_tokens is not None:
+            self.max_tokens = max_tokens
+        if temperature is not None:
+            self.temperature = temperature
+        result = self.chat(messages)
+        return result.content
+
+    def chat(
+        self,
+        messages: List[ChatMessage],
+        tools: Optional[List[Dict[str, Any]]] = None,
+        num_ctx: Optional[int] = None,
+        temperature: Optional[float] = None,
+        max_tokens: Optional[int] = None,
+        think: Optional[bool] = None,
+    ) -> ChatResult:
+        """
+        Call Ollama ``/api/chat``.
+
+        ``num_ctx`` is sent on every request because the OpenAI-compatible
+        shim on the same server does not change the context window.
+        """
+        ctx = num_ctx if num_ctx is not None else self.num_ctx
+        temp = temperature if temperature is not None else self.temperature
+        predict = max_tokens if max_tokens is not None else self.max_tokens
+        thinking = self.think if think is None else think
+        payload = ollama_chat_payload(
+            self.model,
+            messages,
+            tools=tools,
+            temperature=temp,
+            top_p=self.top_p,
+            top_k=self.top_k,
+            num_predict=predict,
+            num_ctx=ctx,
+            think=thinking,
+            keep_alive=self.keep_alive,
+        )
+        logger.debug(
+            "Ollama /api/chat model=%s num_ctx=%s num_predict=%s",
+            self.model,
+            ctx,
+            predict,
+        )
         try:
             response = requests.post(
-                f"{self.base_url}/api/generate",
+                f"{self.base_url.rstrip('/')}/api/chat",
                 json=payload,
                 timeout=self.timeout,
             )
             response.raise_for_status()
-            
-            result = response.json()
-            content = result.get("response", "")
-            
-            # Log token usage if available
-            if "eval_count" in result:
-                logger.info(
-                    f"Token usage - Input: {result.get('prompt_eval_count', 0)}, "
-                    f"Output: {result.get('eval_count', 0)}"
-                )
-            
-            return content
-        
-        except requests.exceptions.ConnectionError:
+            result = parse_ollama_chat(response.json())
+        except requests.exceptions.ConnectionError as exc:
             logger.error("Cannot connect to Ollama. Is it running?")
             raise RuntimeError(
                 "Cannot connect to Ollama. Please ensure Ollama is running.\n"
                 "Install: https://ollama.ai/download\n"
                 f"Then run: ollama pull {self.model}"
-            )
-        except Exception as e:
-            logger.error(f"Ollama API error: {e}")
+            ) from exc
+        except Exception as exc:
+            logger.error(f"Ollama API error: {exc}")
             raise
+
+        self.last_prompt_tokens = result.prompt_tokens
+        self.last_eval_duration_ms = result.eval_duration_ms
+        if result.prompt_tokens or result.completion_tokens:
+            logger.info(
+                "Token usage - Input: %s, Output: %s, prefill_ms: %s",
+                result.prompt_tokens,
+                result.completion_tokens,
+                result.eval_duration_ms,
+            )
+        return result
 
     def generate_stream(
         self,
@@ -134,54 +175,50 @@ class OllamaProvider(LLMProvider):
         Yields:
             Text chunks as they are generated
         """
-        temp = temperature if temperature is not None else self.temperature
-        max_tok = max_tokens if max_tokens is not None else self.max_tokens
-        
-        # Build request payload
-        payload: Dict[str, Any] = {
-            "model": self.model,
-            "prompt": prompt,
-            "stream": True,  # Enable streaming
-            "options": {
-                "temperature": temp,
-                "num_predict": max_tok,
-            },
-        }
-        
+        messages: List[ChatMessage] = []
         if system_prompt:
-            payload["system"] = system_prompt
-        
-        logger.debug(f"Calling Ollama API (streaming) with model {self.model}")
-        logger.debug(f"Temperature: {temp}, Max tokens: {max_tok}")
-        
+            messages.append(ChatMessage(role="system", content=system_prompt))
+        messages.append(ChatMessage(role="user", content=prompt))
+        payload = ollama_chat_payload(
+            self.model,
+            messages,
+            temperature=temperature if temperature is not None else self.temperature,
+            top_p=self.top_p,
+            top_k=self.top_k,
+            num_predict=max_tokens if max_tokens is not None else self.max_tokens,
+            num_ctx=self.num_ctx,
+            think=self.think,
+            keep_alive=self.keep_alive,
+        )
+        payload["stream"] = True
+        logger.debug("Calling Ollama /api/chat (streaming) model=%s", self.model)
+
         try:
             response = requests.post(
-                f"{self.base_url}/api/generate",
+                f"{self.base_url.rstrip('/')}/api/chat",
                 json=payload,
                 timeout=self.timeout,
-                stream=True,  # Enable streaming response
+                stream=True,
             )
             response.raise_for_status()
-            
-            # Process streaming response
+
             for line in response.iter_lines():
                 if line:
                     try:
                         result = requests.compat.json.loads(line)
-                        if "response" in result:
-                            yield result["response"]
-                        
-                        # Check if done
+                        chunk = (result.get("message") or {}).get("content") or ""
+                        if chunk:
+                            yield chunk
                         if result.get("done", False):
-                            # Log token usage if available
                             if "eval_count" in result:
                                 logger.info(
-                                    f"Token usage - Input: {result.get('prompt_eval_count', 0)}, "
-                                    f"Output: {result.get('eval_count', 0)}"
+                                    "Token usage - Input: %s, Output: %s",
+                                    result.get("prompt_eval_count", 0),
+                                    result.get("eval_count", 0),
                                 )
                             break
-                    except Exception as e:
-                        logger.warning(f"Error parsing streaming response: {e}")
+                    except Exception as exc:
+                        logger.warning(f"Error parsing streaming response: {exc}")
                         continue
         
         except requests.exceptions.ConnectionError:
