@@ -1,0 +1,528 @@
+"""Change local runtime settings from CLIS using each runtime's own CLI.
+
+Request-level fields are written and applied on the next chat call.
+Launch-level fields for Strata and Unsloth are written immediately, and the
+process is restarted only when the caller passes ``restart=True``.
+"""
+
+from __future__ import annotations
+
+import logging
+import shutil
+import subprocess
+from dataclasses import dataclass, field
+from typing import Any, List, Optional
+
+import requests
+
+from clis.config import ConfigManager
+from clis.config.context_size import format_context_size, parse_context_size
+from clis.config.models import LLMConfig
+from clis.config.profiles import (
+    DEFAULT_BASE_URLS,
+    QWEN4_WINDOW_CEILING,
+    apply_local_profile,
+    is_local_provider,
+    resolve_desired_window,
+)
+from clis.agent.providers.local_openai import server_origin
+from clis.agent.providers.payloads import read_model_context
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class RuntimeResult:
+    """What a config command did, and the runtime command it corresponds to."""
+
+    message: str
+    argv: List[str]
+    restarted: bool = False
+    ok: bool = True
+
+
+def _split_restart(arg: str) -> tuple:
+    restart = False
+    parts: List[str] = []
+    for token in arg.split():
+        if token == "--restart":
+            restart = True
+        else:
+            parts.append(token)
+    return " ".join(parts).strip(), restart
+
+
+def desired_context_token(config: LLMConfig) -> int:
+    if config.runtime.ctx_size:
+        return min(int(config.runtime.ctx_size), QWEN4_WINDOW_CEILING)
+    if config.runtime.context:
+        return min(parse_context_size(config.runtime.context), QWEN4_WINDOW_CEILING)
+    return resolve_desired_window(config)
+
+
+def strata_argv(config: LLMConfig, *, plan: bool = False, restart: bool = False) -> List[str]:
+    """``strata launch`` with the flags stored on the config."""
+    tokens = desired_context_token(config)
+    argv = ["strata", "launch"]
+    if config.runtime.family:
+        argv.extend(["--family", config.runtime.family])
+    model = config.runtime.model or config.model.name
+    if model:
+        argv.extend(["--model", model])
+    argv.extend(["--context", format_context_size(tokens)])
+    if config.runtime.kv:
+        argv.extend(["--kv", config.runtime.kv])
+    if config.runtime.port:
+        argv.extend(["--port", str(config.runtime.port)])
+    argv.extend(config.runtime.extra)
+    if plan:
+        argv.append("--plan")
+    elif restart:
+        argv.extend(["--restart", "--no-tui"])
+    else:
+        argv.append("--no-tui")
+    return argv
+
+
+def unsloth_argv(config: LLMConfig) -> List[str]:
+    """``unsloth studio run`` including forwarded cache and MTP flags."""
+    model = config.runtime.model or config.model.name
+    if not model:
+        raise ValueError("Unsloth needs a model path or id (runtime.model or model.name)")
+    argv = [
+        "unsloth",
+        "studio",
+        "run",
+        "--model",
+        model,
+        "--ctx-size",
+        str(desired_context_token(config)),
+    ]
+    argv.extend(config.runtime.extra)
+    return argv
+
+
+def launch_argv(config: LLMConfig, *, plan: bool = False, restart: bool = False) -> List[str]:
+    if config.provider == "strata":
+        return strata_argv(config, plan=plan, restart=restart)
+    if config.provider == "unsloth":
+        if plan:
+            return unsloth_argv(config)
+        return unsloth_argv(config)
+    if config.provider == "ollama":
+        return [
+            "ollama",
+            "ps",
+            "#",
+            f"num_ctx={desired_context_token(config)}",
+            f"model={config.model.name}",
+        ]
+    return []
+
+
+def _run(argv: List[str], timeout: int) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        argv,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+
+
+def _format_completed(proc: subprocess.CompletedProcess) -> str:
+    text = (proc.stdout or "") + (proc.stderr or "")
+    text = text.strip()
+    if proc.returncode != 0:
+        return f"exit {proc.returncode}\n{text}"
+    return text or "ok"
+
+
+def apply_launch(config: LLMConfig, restart: bool) -> RuntimeResult:
+    """Run the runtime CLI. Strata is planned first. Restart is never implied."""
+    if config.provider == "ollama":
+        shown = f"num_ctx={desired_context_token(config)} (next /api/chat request; ollama ps to verify)"
+        return RuntimeResult(message=shown, argv=["ollama", "ps"], restarted=False, ok=True)
+
+    if config.provider == "strata":
+        plan_argv = strata_argv(config, plan=True, restart=False)
+        if not restart:
+            return RuntimeResult(
+                message="Saved. Restart was not requested, so the running server is unchanged.\n"
+                + " ".join(plan_argv),
+                argv=plan_argv,
+                restarted=False,
+                ok=True,
+            )
+        plan = _run(plan_argv, timeout=120)
+        plan_text = _format_completed(plan)
+        if plan.returncode != 0:
+            return RuntimeResult(
+                message=f"strata launch --plan failed.\n{plan_text}",
+                argv=plan_argv,
+                restarted=False,
+                ok=False,
+            )
+        argv = strata_argv(config, plan=False, restart=True)
+        proc = _run(argv, timeout=180)
+        text = _format_completed(proc)
+        return RuntimeResult(
+            message=f"$ {' '.join(argv)}\n{plan_text}\n{text}",
+            argv=argv,
+            restarted=proc.returncode == 0,
+            ok=proc.returncode == 0,
+        )
+
+    if config.provider == "unsloth":
+        argv = unsloth_argv(config)
+        shown = " ".join(argv)
+        if not restart:
+            return RuntimeResult(
+                message="Saved. Restart was not requested, so Unsloth Studio is unchanged.\n" + shown,
+                argv=argv,
+                restarted=False,
+                ok=True,
+            )
+        try:
+            subprocess.Popen(  # noqa: S603
+                argv,
+                start_new_session=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except OSError as exc:
+            return RuntimeResult(
+                message=f"Failed to start Unsloth: {exc}\n{shown}",
+                argv=argv,
+                restarted=False,
+                ok=False,
+            )
+        return RuntimeResult(
+            message=f"Started in the background:\n{shown}",
+            argv=argv,
+            restarted=True,
+            ok=True,
+        )
+
+    return RuntimeResult(message=f"{config.provider} is not a local runtime", argv=[], ok=False)
+
+
+def probe_running_window(config: LLMConfig) -> Optional[int]:
+    """Read the live context window. Ollama uses /api/ps, others use HTTP."""
+    if config.provider == "ollama":
+        base = (config.api.base_url or DEFAULT_BASE_URLS["ollama"]).rstrip("/")
+        try:
+            response = requests.get(f"{base}/api/ps", timeout=3)
+            response.raise_for_status()
+            return read_model_context(response.json())
+        except requests.RequestException as exc:
+            logger.debug("ollama ps probe failed: %s", exc)
+            return None
+    origin = server_origin(config.api.base_url or "")
+    headers = {}
+    if config.api.key:
+        headers["Authorization"] = f"Bearer {config.api.key}"
+    urls = [f"{origin}/health", f"{(config.api.base_url or '').rstrip('/')}/models"]
+    for url in urls:
+        try:
+            response = requests.get(url, headers=headers, timeout=3)
+        except requests.RequestException:
+            continue
+        if response.status_code != 200:
+            continue
+        try:
+            found = read_model_context(response.json())
+        except ValueError:
+            continue
+        if found:
+            return found
+    return None
+
+
+PROBE_TIMEOUT_SECONDS = 1.0
+
+
+@dataclass
+class RuntimePresence:
+    """What init can see for one local runtime without launching it."""
+
+    provider: str
+    installed: bool
+    running: bool
+    base_url: str
+    models: List[str] = field(default_factory=list)
+
+
+def model_names_from_payload(payload: Any) -> List[str]:
+    """Collect model ids from an Ollama, Strata, or OpenAI model list."""
+    if not isinstance(payload, dict):
+        return []
+    names: List[str] = []
+
+    def add(value: Any) -> None:
+        if isinstance(value, str) and value and value not in names:
+            names.append(value)
+
+    add(payload.get("model"))
+    for key in ("models", "data"):
+        items = payload.get(key)
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if isinstance(item, str):
+                add(item)
+            elif isinstance(item, dict):
+                add(item.get("name") or item.get("model") or item.get("id"))
+    return names
+
+
+def _candidate_urls(provider: str) -> List[str]:
+    urls = [DEFAULT_BASE_URLS[provider]]
+    if provider == "unsloth":
+        urls.append("http://127.0.0.1:8888/v1")
+    return urls
+
+
+def _probe_server(provider: str, base_url: str) -> tuple:
+    """Return (running, model names). A refused key still counts as running."""
+    if provider == "ollama":
+        url = base_url.rstrip("/") + "/api/tags"
+    elif provider == "strata":
+        url = server_origin(base_url) + "/health"
+    else:
+        url = base_url.rstrip("/") + "/models"
+    try:
+        response = requests.get(url, timeout=PROBE_TIMEOUT_SECONDS)
+    except requests.RequestException:
+        return False, []
+    if response.status_code == 401:
+        return True, []
+    if response.status_code != 200:
+        return False, []
+    try:
+        payload = response.json()
+    except ValueError:
+        return True, []
+    return True, model_names_from_payload(payload)
+
+
+def detect_local_runtimes() -> List[RuntimePresence]:
+    """Look for each runtime command and its default server. Does not launch anything."""
+    found: List[RuntimePresence] = []
+    for provider in ("ollama", "strata", "unsloth"):
+        installed = shutil.which(provider) is not None
+        seen = RuntimePresence(
+            provider=provider,
+            installed=installed,
+            running=False,
+            base_url=DEFAULT_BASE_URLS[provider],
+        )
+        for url in _candidate_urls(provider):
+            running, models = _probe_server(provider, url)
+            if running:
+                seen.running = True
+                seen.base_url = url
+                seen.models = models
+                break
+        found.append(seen)
+    return found
+
+
+def preferred_runtime_index(presences: List[RuntimePresence]) -> int:
+    """Prefer a server that already has a model, then any installed command."""
+    for index, item in enumerate(presences):
+        if item.running and item.models:
+            return index
+    for index, item in enumerate(presences):
+        if item.running or item.installed:
+            return index
+    return 0
+
+
+def format_runtime_scan(presences: List[RuntimePresence]) -> str:
+    """One block of text for ``clis init``."""
+    lines = ["Local runtimes on this machine:"]
+    for index, item in enumerate(presences, start=1):
+        command = "command found" if item.installed else "command not found"
+        if item.running:
+            server = f"server {item.base_url}"
+        else:
+            server = "server not running"
+        if item.models:
+            shown = ", ".join(item.models[:8])
+            models = f"models: {shown}"
+        else:
+            models = "no model reported"
+        lines.append(f"  {index}. {item.provider:<8} {command}; {server}; {models}")
+    return "\n".join(lines)
+
+
+def ollama_model_names(base_url: str) -> List[str]:
+    base = (base_url or DEFAULT_BASE_URLS["ollama"]).rstrip("/")
+    try:
+        response = requests.get(f"{base}/api/tags", timeout=3)
+        response.raise_for_status()
+    except requests.RequestException as exc:
+        logger.debug("ollama list failed: %s", exc)
+        return []
+    names = []
+    for item in response.json().get("models") or []:
+        name = item.get("name")
+        if name:
+            names.append(name)
+    return names
+
+
+def _save_context(config: LLMConfig, tokens: int) -> None:
+    if tokens > QWEN4_WINDOW_CEILING:
+        raise ValueError(
+            f"{tokens} is above the laptop ceiling of {QWEN4_WINDOW_CEILING} (512k)"
+        )
+    config.model.context.desired_window = tokens
+    config.runtime.context = format_context_size(tokens)
+    config.runtime.ctx_size = tokens
+
+
+def handle_runtime_command(
+    config_manager: ConfigManager,
+    name: str,
+    arg: str,
+) -> RuntimeResult:
+    """Apply a TUI or CLI runtime command and persist llm.yaml."""
+    value, restart = _split_restart(arg)
+    try:
+        config = config_manager.load_llm_config()
+    except ValueError:
+        if name == "runtime" and is_local_provider(value):
+            config = LLMConfig()
+            apply_local_profile(config, value)
+            config_manager.save_llm_config(config)
+            return RuntimeResult(
+                message=(
+                    f"Provider set to {value}. The previous provider was not a local runtime.\n"
+                    f"Base URL: {config.api.base_url}\n"
+                    f"Desired window: {config.model.context.desired_window}"
+                ),
+                argv=[],
+            )
+        raise
+
+    if name == "runtime":
+        if not value:
+            window = desired_context_token(config) if is_local_provider(config.provider) else config.model.context.window_size
+            return RuntimeResult(
+                message=f"Provider: {config.provider}\nModel: {config.model.name}\nBase URL: {config.api.base_url}\nDesired window: {window}",
+                argv=launch_argv(config) if is_local_provider(config.provider) else [],
+            )
+        if not is_local_provider(value):
+            return RuntimeResult(message=f"Unknown runtime {value}. Use ollama, strata, or unsloth.", argv=[], ok=False)
+        apply_local_profile(config, value)
+        config_manager.save_llm_config(config)
+        return RuntimeResult(
+            message=(
+                f"Provider set to {value}. The other runtime was not started.\n"
+                f"Base URL: {config.api.base_url}\n"
+                f"Desired window: {config.model.context.desired_window}"
+            ),
+            argv=[],
+        )
+
+    if not is_local_provider(config.provider):
+        return RuntimeResult(
+            message=f"Provider is {config.provider}. Switch with /runtime ollama|strata|unsloth first.",
+            argv=[],
+            ok=False,
+        )
+
+    if name == "model":
+        if not value:
+            lines = [f"Model: {config.runtime.model or config.model.name}", f"Provider: {config.provider}"]
+            if config.provider == "ollama":
+                names = ollama_model_names(config.api.base_url)
+                if names:
+                    lines.append("ollama list:")
+                    lines.extend(f"  {item}" for item in names)
+            return RuntimeResult(message="\n".join(lines), argv=launch_argv(config))
+        config.model.name = value
+        config.runtime.model = value
+        config_manager.save_llm_config(config)
+        if config.provider == "ollama":
+            return RuntimeResult(
+                message=f"Model set to {value}. The next request uses this name.",
+                argv=["ollama", "ps"],
+            )
+        result = apply_launch(config, restart)
+        result.message = f"Model set to {value}.\n" + result.message
+        return result
+
+    if name == "context":
+        if not value:
+            return RuntimeResult(
+                message=f"Desired context: {format_context_size(desired_context_token(config))}",
+                argv=launch_argv(config),
+            )
+        tokens = parse_context_size(value)
+        _save_context(config, tokens)
+        config_manager.save_llm_config(config)
+        if config.provider == "ollama":
+            return RuntimeResult(
+                message=f"num_ctx={tokens} ({format_context_size(tokens)}). Applied on the next /api/chat request. Check with ollama ps.",
+                argv=["ollama", "ps"],
+            )
+        result = apply_launch(config, restart)
+        result.message = f"Context set to {format_context_size(tokens)}.\n" + result.message
+        return result
+
+    if name == "kv":
+        if config.provider != "strata":
+            return RuntimeResult(
+                message="--kv is a strata launch flag. Ollama's KV type is an environment variable on ollama serve and is not changed here.",
+                argv=[],
+                ok=config.provider == "ollama",
+            )
+        if not value:
+            return RuntimeResult(message=f"kv: {config.runtime.kv or '(unset)'}", argv=strata_argv(config, plan=True))
+        config.runtime.kv = value
+        config_manager.save_llm_config(config)
+        result = apply_launch(config, restart)
+        result.message = f"kv set to {value}.\n" + result.message
+        return result
+
+    if name == "port":
+        if not value:
+            return RuntimeResult(message=f"port: {config.runtime.port or '(default)'}\n{config.api.base_url}", argv=launch_argv(config))
+        port = int(value)
+        config.runtime.port = port
+        if config.provider == "strata":
+            config.api.base_url = f"http://127.0.0.1:{port}/v1"
+        elif config.provider == "unsloth":
+            config.api.base_url = f"http://127.0.0.1:{port}/v1"
+        elif config.provider == "ollama":
+            config.api.base_url = f"http://127.0.0.1:{port}"
+        config_manager.save_llm_config(config)
+        if config.provider == "ollama":
+            return RuntimeResult(
+                message=f"Ollama base URL set to {config.api.base_url}. This does not move a running ollama serve.",
+                argv=[],
+            )
+        result = apply_launch(config, restart)
+        result.message = f"Port set to {port}.\n" + result.message
+        return result
+
+    if name == "apply":
+        if not restart:
+            argv = launch_argv(config, plan=True)
+            return RuntimeResult(
+                message="Not restarted. Re-run with --restart to launch.\n" + " ".join(argv),
+                argv=argv,
+            )
+        result = apply_launch(config, True)
+        if result.ok:
+            probed = probe_running_window(config)
+            if probed:
+                config.model.context.actual_window = probed
+                config_manager.save_llm_config(config)
+                result.message += f"\nServer reported context {probed}."
+        return result
+
+    return RuntimeResult(message=f"Unknown runtime command /{name}", argv=[], ok=False)
