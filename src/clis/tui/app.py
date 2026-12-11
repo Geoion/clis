@@ -1,4 +1,14 @@
-"""CLIS Textual application — oh-my-pi inspired coding agent TUI."""
+"""
+CLIS Textual application — Oh My Pi / OpenCode–inspired coding agent TUI.
+
+Layout (top → bottom):
+  StatusBar → MessageList → PromptTags → CommandSuggest → Composer
+
+The composer stays in agent mode. Typing / opens the command list.
+
+IMPORTANT: use ``_turn_active`` for agent/shell busy state — never ``_running``,
+which collides with Textual App internals.
+"""
 
 from __future__ import annotations
 
@@ -25,18 +35,19 @@ from clis import __version__ as CLIS_VERSION
 
 
 class ClisApp(App):
-    """Root Textual app for interactive CLIS sessions."""
+    """Root Textual app: session UI, mode routing, and background workers."""
 
     TITLE = "CLIS"
     # Transparent screen + ANSI theme so terminal dark/light (and opacity) show through
     CSS = APP_CSS
     BINDINGS = [
-        # App-level fallbacks (composer also forwards these when input focused)
+        # High-priority so these work even when ComposerInput is focused
         Binding("ctrl+c", "quit_app", "Quit", show=False, priority=True),
         Binding("escape", "cancel_turn", "Cancel", show=False, priority=True),
         Binding("ctrl+d", "quit_app", "Quit", show=False, priority=True),
         Binding("ctrl+p", "show_help", "Commands", show=False),
         Binding("ctrl+t", "toggle_appearance", "Theme", show=False),
+        Binding("ctrl+o", "toggle_shell_output", "Expand shell", show=False, priority=True),
     ]
 
     def __init__(
@@ -55,16 +66,112 @@ class ClisApp(App):
             session_manager=self.session_manager,
             auto_approve=True,
         )
+        # Do NOT name this `_running` — Textual App already uses that attribute.
         self._turn_active = False
         self._model_name = self._resolve_model_name()
         self._appearance_override: Optional[str] = None
+        # Sequential id for shell card footers (⟦Artifact: N⟧)
+        self._shell_artifact = 0
+        self._pending_shell_card = None
+        self._token_rate = ""
+
+    def _apply_runtime_command(self, name: str, arg: str) -> str:
+        """Persist a runtime setting and optionally relaunch. Returns user-facing text."""
+        from clis.agent.runtime_ctl import handle_runtime_command
+
+        # Drop the cached config so a previous load cannot hide this write.
+        self.config_manager._llm_config = None
+        try:
+            result = handle_runtime_command(self.config_manager, name, arg)
+        except (ValueError, OSError) as exc:
+            return f"Error: {exc}"
+        if not result.ok:
+            return result.message
+        return result.message
 
     def _resolve_model_name(self) -> str:
+        """Read configured LLM model id for status / prompt tags."""
         try:
             cfg = self.config_manager.load_llm_config()
             return getattr(cfg.model, "name", None) or "model"
         except Exception:
             return "model"
+
+    def _thinking_hidden(self) -> bool:
+        try:
+            return bool(self.config_manager.load_llm_config().model.hide_thinking)
+        except Exception:
+            return False
+
+    def _set_thinking(self, arg: str) -> str:
+        """/effort and /thinking. No argument prints the current level."""
+        from clis.config.profiles import save_thinking_level, thinking_level_label
+
+        try:
+            cfg = self.config_manager.load_llm_config()
+        except Exception as exc:
+            return f"Error: {exc}"
+        if not arg.strip():
+            label = thinking_level_label(cfg.model.reasoning_effort or "high")
+            shown = "hidden" if cfg.model.hide_thinking else "shown"
+            return (
+                f"Thinking: {label} ({shown})\n"
+                "Set it with /effort off|low|medium|high\n"
+                "Hide the text with /config set model.hide_thinking true"
+            )
+        try:
+            label = save_thinking_level(self.config_manager, arg)
+        except ValueError as exc:
+            return str(exc)
+        return f"Thinking: {label}"
+
+    def _config_command(self, arg: str) -> str:
+        """/config list, /config get <key>, /config set <key> <value>."""
+        from clis.config.profiles import save_thinking_level, thinking_level_label
+
+        parts = arg.split()
+        action = parts[0].lower() if parts else "list"
+        if action == "list":
+            cfg = self.config_manager.load_llm_config()
+            effort = thinking_level_label(cfg.model.reasoning_effort or "high")
+            rows = (
+                ("provider", cfg.provider),
+                ("model.name", cfg.model.name),
+                ("model.reasoning_effort", effort),
+                ("model.hide_thinking", str(cfg.model.hide_thinking).lower()),
+                ("model.temperature", cfg.model.temperature),
+            )
+            lines = ["Settings", ""]
+            for key, value in rows:
+                lines.append(f"  {key:<24} {value}")
+            lines.append("")
+            lines.append("/config get <key>    /config set <key> <value>")
+            return "\n".join(lines)
+        if action == "get":
+            if len(parts) < 2:
+                return "Usage: /config get <key>"
+            value = self.config_manager.get_config_value(parts[1])
+            if parts[1].endswith("reasoning_effort"):
+                value = thinking_level_label(str(value or "high"))
+            return f"{parts[1]} = {value}"
+        if action == "set":
+            if len(parts) < 3:
+                return "Usage: /config set <key> <value>"
+            key = parts[1]
+            value = " ".join(parts[2:])
+            if key.endswith("reasoning_effort"):
+                label = save_thinking_level(self.config_manager, value)
+                return f"Set {key} = {label}"
+            if key == "provider":
+                return self._apply_runtime_command("runtime", value)
+            if key == "model.name":
+                text = self._apply_runtime_command("model", value)
+                self._model_name = self._resolve_model_name()
+                self._refresh_prompt_tags()
+                return text
+            self.config_manager.set_config_value(key, value)
+            return f"Set {key} = {value}"
+        return "Usage: /config list | /config get <key> | /config set <key> <value>"
 
     def compose(self) -> ComposeResult:
         yield StatusBar(id="status")
@@ -72,11 +179,13 @@ class ClisApp(App):
         yield InputPanel(id="input-panel")
 
     def _refresh_prompt_tags(self) -> None:
+        """Recompute Warp-style context pills (branch, path, env, …)."""
         cwd = self.session.cwd or os.getcwd()
         self.query_one("#prompt-tags", PromptTags).refresh_tags(
             cwd=cwd,
             model=self._model_name,
             session_id=self.session.id,
+            rate=self._token_rate,
         )
 
     def on_mount(self) -> None:
@@ -100,13 +209,19 @@ class ClisApp(App):
             messages.clear_messages()
             for msg in self.session.messages:
                 role = msg.role if msg.role in ("user", "assistant", "tool", "system") else "system"
-                messages.add_message(role, msg.content)
+                messages.add_message(role, msg.content, meta=msg.meta)
 
         info = detect_terminal()
         if info.is_warp:
             messages.add_message("system", warp_hint_message())
 
         self.query_one("#composer", Composer).focus_input()
+        self._sync_composer_cwd()
+
+    def _sync_composer_cwd(self) -> None:
+        """Keep shell path completions rooted at the session cwd."""
+        composer = self.query_one("#composer", Composer)
+        composer.shell_cwd = self.session.cwd or os.getcwd()
 
     def action_toggle_appearance(self) -> None:
         """Cycle textual-ansi → textual-dark → textual-light (Ctrl+T)."""
@@ -129,35 +244,37 @@ class ClisApp(App):
             )
 
     def on_composer_submitted(self, event: Composer.Submitted) -> None:
+        """A single-line /command runs locally. Anything else is an agent turn."""
         text = event.value.strip()
         if not text or self._turn_active:
             return
-        if event.mode == "command":
+        if event.mode == "command" or ("\n" not in text and text.startswith("/")):
             self._run_builtin_command(text)
             return
-        parsed = parse_slash(text)
-        if parsed is not None and resolve(parsed[0]) is not None:
-            self._handle_slash(parsed[0], parsed[1])
-            return
-        if event.mode == "shell":
-            self._run_shell(text)
-        else:
-            self._start_turn(text)
+        self._start_turn(text)
 
     def on_composer_command_query_changed(self, event: Composer.CommandQueryChanged) -> None:
+        """Show the slash-command list while the draft is still the command name."""
         suggest = self.query_one("#command-suggest", CommandSuggest)
-        composer = self.query_one("#composer", Composer)
-        if composer.mode != "command":
+        if not event.visible:
             suggest.hide_panel()
             return
-        suggest.show_query(event.query)
+        if event.lines is not None:
+            suggest.show_lines(event.lines)
+            return
+        suggest.show_query(event.query, selected=event.index)
 
     def on_composer_mode_changed(self, event: Composer.ModeChanged) -> None:
+        """Show/hide command suggest and mirror mode into the status line."""
         suggest = self.query_one("#command-suggest", CommandSuggest)
+        composer = self.query_one("#composer", Composer)
+        self._sync_composer_cwd()
         if event.mode == "command":
             suggest.show_query("")
         else:
             suggest.hide_panel()
+        if event.mode != "shell":
+            composer.clear_shell_ghost()
         self.query_one("#status", StatusBar).update_status(state=f"mode:{event.mode}")
 
     def on_composer_cancel_requested(self, event: Composer.CancelRequested) -> None:
@@ -175,6 +292,7 @@ class ClisApp(App):
         self.exit()
 
     def action_cancel_turn(self) -> None:
+        """Esc: cancel running turn, else clear input, else leave command mode."""
         if self._turn_active:
             self.agent.cancel()
             self.query_one("#messages", MessageList).add_message(
@@ -182,6 +300,9 @@ class ClisApp(App):
             )
             return
         composer = self.query_one("#composer", Composer)
+        if composer._ghost_full:
+            composer.clear_shell_ghost()
+            return
         if composer.input.text.strip():
             composer.clear_input()
             self.query_one("#messages", MessageList).add_message(
@@ -229,6 +350,7 @@ class ClisApp(App):
         self._handle_slash(name, arg)
 
     def _handle_slash(self, name: str, arg: str) -> None:
+        """Dispatch a resolved built-in (handler_key from ``tui.commands``)."""
         messages = self.query_one("#messages", MessageList)
         cmd = resolve(name)
         if cmd is None:
@@ -242,27 +364,22 @@ class ClisApp(App):
         elif key == "clear":
             messages.clear_messages()
             messages.show_welcome()
-        elif key == "model":
-            if arg.strip():
-                messages.add_message(
-                    "system",
-                    f"Model switch to {arg.strip()!r} is not wired yet.\n"
-                    f"Current model: {self._model_name}\n"
-                    "Edit ~/.clis/config/llm.yaml for now.",
-                )
-            else:
-                messages.add_message("system", f"Current model: {self._model_name}")
+        elif key == "effort":
+            messages.add_message("system", self._set_thinking(arg))
+        elif key in ("model", "runtime", "context", "kv", "port", "apply"):
+            text = self._apply_runtime_command(key, arg)
+            messages.add_message("system", text)
+            self._model_name = self._resolve_model_name()
+            self._refresh_prompt_tags()
+            try:
+                self.query_one("#status", StatusBar).update_status(model=self._model_name)
+            except Exception:
+                pass
         elif key == "config":
             try:
-                cfg = self.config_manager.load_llm_config()
-                provider = getattr(getattr(cfg, "api", None), "provider", "?")
-                messages.add_message(
-                    "system",
-                    f"Provider: {provider}\nModel: {self._model_name}\n"
-                    f"Session: {self.session.id}\nCwd: {self.session.cwd or os.getcwd()}",
-                )
+                messages.add_message("system", self._config_command(arg))
             except Exception as exc:
-                messages.add_message("error", f"Failed to load config: {exc}")
+                messages.add_message("error", f"Failed to update config: {exc}")
         elif key == "version":
             messages.add_message("system", f"CLIS {CLIS_VERSION}")
         elif key == "doctor":
@@ -313,17 +430,32 @@ class ClisApp(App):
             messages.clear_messages()
             for msg in self.session.messages:
                 role = msg.role if msg.role in ("user", "assistant", "tool", "system") else "system"
-                messages.add_message(role, msg.content)
+                messages.add_message(role, msg.content, meta=msg.meta)
             messages.add_message("system", f"Resumed session {self.session.id}")
             self.query_one("#status", StatusBar).update_status(
                 session_id=self.session.id, state="idle"
             )
             self._refresh_prompt_tags()
 
+    def action_toggle_shell_output(self) -> None:
+        """Ctrl+O — expand/collapse Oh My Pi–style shell output cards."""
+        messages = self.query_one("#messages", MessageList)
+        state = messages.toggle_shell_cards()
+        if state is None:
+            return
+        # Brief status nudge only when cards exist
+        self.query_one("#status", StatusBar).update_status(
+            state="shell:expanded" if state else "shell:collapsed"
+        )
+
     def _run_shell(self, command: str) -> None:
         """Execute via user shell profile (shell mode — no LLM)."""
         messages = self.query_one("#messages", MessageList)
-        messages.add_message("shell", command, classes="msg-user msg-shell")
+        self._shell_artifact += 1
+        # One Oh My Pi–style card (command + output); no duplicate plain bubble
+        self._pending_shell_card = messages.add_shell_pending(
+            command, artifact=self._shell_artifact
+        )
         self.query_one("#status", StatusBar).update_status(state="running")
         composer = self.query_one("#composer", Composer)
         composer.busy = True
@@ -340,22 +472,25 @@ class ClisApp(App):
 
     def _apply_shell_result(self, result) -> None:
         messages = self.query_one("#messages", MessageList)
-        header = f"$ {result.command}  [{result.shell}]  exit {result.exit_code}"
-        body = result.output
-        if result.ok:
-            messages.add_message("shell", f"{header}\n{body}", classes="msg-shell")
+        card = self._pending_shell_card
+        self._pending_shell_card = None
+        if card is not None and card.is_mounted:
+            card.apply_result(result)
         else:
-            messages.add_message("error", f"{header}\n{body}")
+            messages.add_shell_result(result, artifact=self._shell_artifact or 1)
+        messages.scroll_end(animate=False)
         # Persist lightly on session for context when switching to agent later
+        body = result.output
         self.session.add_message("user", f"[shell] {result.command}")
         self.session.add_message(
             "assistant",
-            f"[shell exit {result.exit_code}]\n{body[:2000]}",
+            f"[shell exit {result.exit_code} wall={result.wall_s:.2f}s]\n{body[:2000]}",
         )
         self.session_manager.save(self.session)
         self._turn_finished()
 
     def _start_turn(self, text: str) -> None:
+        """Start an LLM agent turn from agent mode (or slash-routed agent path)."""
         messages = self.query_one("#messages", MessageList)
         messages.add_message("user", text)
         self.query_one("#status", StatusBar).update_status(state="running")
@@ -380,15 +515,25 @@ class ClisApp(App):
 
     def _apply_event(self, event: AgentEvent) -> None:
         messages = self.query_one("#messages", MessageList)
+        if event.type == "stats":
+            self._token_rate = event.content
+            self._refresh_prompt_tags()
+            return
         if event.type == "thinking":
+            if event.meta.get("prompt_tokens") or self._thinking_hidden():
+                return
+            text = (event.content or "").strip()
+            if text:
+                messages.add_message("thinking", text)
             return
         if event.type == "tool_start":
-            tool = event.meta.get("tool", "tool")
-            messages.add_message("tool", f"→ {tool}: {event.content}")
+            params = event.meta.get("params")
+            messages.begin_tool(
+                str(event.meta.get("tool") or "tool"),
+                params if isinstance(params, dict) else {},
+            )
         elif event.type == "tool_result":
-            ok = event.meta.get("success", True)
-            prefix = "✓" if ok else "✗"
-            messages.add_message("tool", f"{prefix} {event.content}")
+            messages.finish_tool(event.content, bool(event.meta.get("success", True)))
         elif event.type == "done":
             messages.add_message("assistant", event.content)
         elif event.type == "error":
