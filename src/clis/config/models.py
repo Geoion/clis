@@ -72,27 +72,70 @@ class ContextConfig(BaseModel):
         default=4000, 
         description="Tokens reserved for system prompt and model response"
     )
+    # 0 means "unset": local runtimes fall back to window_size until /runtime or /context.
+    desired_window: int = Field(
+        default=0,
+        description="Desired local context window in tokens (0 = use window_size)",
+    )
+    actual_window: Optional[int] = Field(
+        default=None,
+        description="Context window last reported by the local runtime",
+    )
     
     @property
     def effective_threshold(self) -> int:
-        """Calculate effective chunk threshold."""
-        if self.chunk_threshold > 0:
-            return self.chunk_threshold
-        # Auto: use 60% of (window_size - reserved) for file content
-        return int((self.window_size - self.reserved_tokens) * 0.6)
+        """Quality cap for one file block, never a fraction of the whole window."""
+        from clis.config.context_budget import file_chunk_threshold
+
+        return file_chunk_threshold(
+            self.window_size, self.reserved_tokens, self.chunk_threshold
+        )
 
 
 class ModelConfig(BaseModel):
     """Model configuration."""
 
-    name: str = Field(default="", description="Model name")
-    temperature: float = Field(default=0.1, description="Temperature")
-    max_tokens: int = Field(default=2000, description="Max tokens")
-    thinking_mode: Optional[bool] = Field(
-        default=None,
-        description="DeepSeek V4 Flash only: True/False to control reasoning token limit; None uses legacy detection",
+    name: str = Field(default="qwen4", description="Model name")
+    temperature: float = Field(default=1.0, description="Temperature")
+    max_tokens: int = Field(default=8192, description="Max tokens")
+    top_p: Optional[float] = Field(default=0.95, description="Nucleus sampling top_p")
+    top_k: Optional[int] = Field(default=20, description="Top-k sampling")
+    presence_penalty: Optional[float] = Field(
+        default=0.0, description="Presence penalty (non-thinking local profile uses 1.5)"
+    )
+    reasoning_effort: Optional[Literal["none", "low", "medium", "high"]] = Field(
+        default="high",
+        description="Thinking level. none disables thinking; low, medium, and high keep it on",
+    )
+    hide_thinking: bool = Field(
+        default=False,
+        description="Hide thinking text in the transcript. The model still thinks",
     )
     context: ContextConfig = Field(default_factory=ContextConfig, description="Context window settings")
+
+
+class RuntimeLaunchConfig(BaseModel):
+    """Launch parameters, named like the runtime CLI that consumes them.
+
+    Ollama applies ``num_ctx`` on the next request. Strata and Unsloth only
+    pick up ``context`` / ``ctx_size`` when their process is launched again.
+    """
+
+    family: Optional[str] = Field(default=None, description="strata launch --family")
+    model: Optional[str] = Field(default=None, description="Runtime model id or path")
+    context: Optional[str] = Field(
+        default=None, description="strata launch --context, e.g. 256k"
+    )
+    kv: Optional[str] = Field(default=None, description="strata launch --kv")
+    port: Optional[int] = Field(default=None, description="Server port")
+    ctx_size: Optional[int] = Field(
+        default=None, description="unsloth studio run --ctx-size (tokens)"
+    )
+    extra: List[str] = Field(
+        default_factory=list,
+        description="Extra CLI args forwarded unchanged (Unsloth cache/MTP flags)",
+    )
+    keep_alive: str = Field(default="30m", description="Ollama keep_alive")
 
 
 class RetryConfig(BaseModel):
@@ -113,13 +156,17 @@ class CostConfig(BaseModel):
 class LLMConfig(BaseModel):
     """LLM configuration (llm.yaml)."""
 
-    provider: Literal["openai", "anthropic", "deepseek", "qwen", "ollama", "openrouter"] = Field(
-        default="deepseek", description="LLM provider"
+    provider: Literal["ollama", "strata", "unsloth"] = Field(
+        default="ollama", description="Local runtime"
     )
     api: APIConfig = Field(default_factory=APIConfig)
     model: ModelConfig = Field(default_factory=ModelConfig)
     retry: RetryConfig = Field(default_factory=RetryConfig)
     cost: CostConfig = Field(default_factory=CostConfig)
+    runtime: RuntimeLaunchConfig = Field(
+        default_factory=RuntimeLaunchConfig,
+        description="Launch flags stored with the runtime CLI's own names",
+    )
     
     def get_chunk_threshold(self) -> int:
         """Get the effective chunk threshold for file reading."""
@@ -243,52 +290,13 @@ class ContextManagementConfig(BaseModel):
     )
 
 
-class PEVLModelsConfig(BaseModel):
-    """PEVL model configuration"""
-    
-    analyzer: str = Field(default="deepseek-v4-flash", description="Task analyzer model")
-    planner: str = Field(default="deepseek-v4-flash", description="Planning model")
-    executor: str = Field(default="deepseek-v4-flash", description="Execution model")
-    verifier: str = Field(default="deepseek-v4-flash", description="Verification model")
-
-
-class PEVLReplanConfig(BaseModel):
-    """PEVL replanning configuration"""
-    
-    enabled: bool = Field(default=True, description="Enable replanning on failure")
-    min_confidence: float = Field(default=0.6, description="Minimum confidence to trigger replan")
-    max_rounds: int = Field(default=3, description="Maximum PEVL loop rounds (1-5, recommended: 3)")
-    
-    # StateMachine configuration
-    enable_loop_detection: bool = Field(default=True, description="Enable loop detection in Phase 2")
-    max_iterations_per_round: int = Field(default=10, description="Max iterations per round")
-
-
-class PEVLConfig(BaseModel):
-    """PEVL (Plan-Execute-Verify Loop) configuration"""
-    
-    enabled: bool = Field(default=True, description="Enable PEVL mode")
-    cost_limit: float = Field(default=50.0, description="Max cost per task in USD")
-    models: PEVLModelsConfig = Field(default_factory=PEVLModelsConfig)
-    replan: PEVLReplanConfig = Field(default_factory=PEVLReplanConfig)
-
-
 class AgentConfig(BaseModel):
     """Agent execution configuration."""
-    
-    default_mode: str = Field(
-        default="auto",
-        description="Default execution mode: auto | fast | plan | react"
-    )
+
     max_iterations: Union[str, int] = Field(
-        default="auto",
-        description="Maximum iterations for ReAct agent ('auto' or integer)"
+        default=12,
+        description="Maximum tool iterations for one local turn",
     )
-    auto_iterations_base: int = Field(
-        default=100,
-        description="Safety limit for auto mode (prevents infinite loops)"
-    )
-    pevl: PEVLConfig = Field(default_factory=PEVLConfig, description="PEVL mode configuration")
 
 class SafetyConfig(BaseModel):
     """Safety configuration (safety.yaml)."""
