@@ -1,4 +1,9 @@
-"""Warp-style context tags above the input (branch, path, env, version)."""
+"""
+Warp-style context tags above the input (branch, path, env, version, …).
+
+Pills use ANSI semantic styles so they stay readable on transparent light/dark
+backgrounds — avoid opaque hex ``on`` colors.
+"""
 
 from __future__ import annotations
 
@@ -14,14 +19,7 @@ from textual.app import ComposeResult
 from textual.containers import Horizontal
 from textual.widgets import Static
 
-from clis import __version__ as CLIS_FALLBACK_VERSION
-
-try:
-    from importlib.metadata import version as _pkg_version
-
-    CLIS_VERSION = _pkg_version("clis")
-except Exception:
-    CLIS_VERSION = CLIS_FALLBACK_VERSION
+from clis import __version__ as CLIS_VERSION
 
 
 @dataclass
@@ -49,6 +47,7 @@ class ContextTag:
 
 
 def _git_branch(cwd: str) -> Optional[str]:
+    """Return current branch name, or short sha when detached."""
     try:
         result = subprocess.run(
             ["git", "rev-parse", "--abbrev-ref", "HEAD"],
@@ -79,6 +78,7 @@ def _git_branch(cwd: str) -> Optional[str]:
 
 
 def _short_path(cwd: str) -> str:
+    """Shorten cwd with ~ and ellipsis for the tag strip."""
     path = Path(cwd).expanduser().resolve()
     try:
         home = Path.home().resolve()
@@ -95,6 +95,7 @@ def _short_path(cwd: str) -> str:
 
 
 def _python_env_label() -> str:
+    """Prefer venv/conda name + short Python version."""
     # Prefer venv name when VIRTUAL_ENV is set
     venv = os.environ.get("VIRTUAL_ENV") or os.environ.get("CONDA_DEFAULT_ENV")
     py = f"{sys.version_info.major}.{sys.version_info.minor}"
@@ -169,9 +170,17 @@ class PromptTags(Horizontal):
         cwd: Optional[str] = None,
         model: Optional[str] = None,
         session_id: Optional[str] = None,
+        rate: Optional[str] = None,
     ) -> None:
-        """Recompute and redraw context tags."""
+        """Recompute context tags. ``rate`` is tok/s, shown after the folder."""
+        if rate is not None:
+            self._rate = rate
         tags = collect_context_tags(cwd=cwd, model=model, session_id=session_id)
+        parts: List[str] = []
+        shown_rate = getattr(self, "_rate", "")
+        for tag in tags:
+            parts.append(tag.render_markup())
+            if tag.key == "path" and shown_rate:
+                parts.append(f"[dim]{shown_rate}[/]")
         sep = "[dim] · [/]"
-        line = sep.join(t.render_markup() for t in tags)
-        self.query_one("#prompt-tags-row", Static).update(line)
+        self.query_one("#prompt-tags-row", Static).update(sep.join(parts))
