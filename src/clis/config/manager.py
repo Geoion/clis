@@ -10,10 +10,44 @@ from typing import Any, Dict, Optional
 import yaml
 
 from clis.config.models import BaseConfig, LLMConfig, SafetyConfig
+from clis.config.profiles import LOCAL_PROVIDERS, apply_local_profile, cloud_provider_message
 from clis.utils.logger import get_logger
 from clis.utils.platform import ensure_dir, get_config_dir, normalize_path
 
 logger = get_logger(__name__)
+
+
+def _coerce_config_value(current: Any, value: Any) -> Any:
+    """Cast a CLI string into the type already stored on the config object."""
+    if not isinstance(value, str) or isinstance(current, str):
+        return value
+    raw = value.strip()
+    if isinstance(current, bool):
+        return raw.lower() in {"1", "true", "yes", "on"}
+    if isinstance(current, int):
+        return int(raw)
+    if isinstance(current, float):
+        return float(raw)
+    if isinstance(current, list):
+        if raw.startswith("["):
+            import json
+
+            parsed = json.loads(raw)
+            if not isinstance(parsed, list):
+                raise ValueError(f"Expected a list, got {parsed!r}")
+            return parsed
+        return [part.strip() for part in raw.split(",") if part.strip()]
+    if current is None:
+        lowered = raw.lower()
+        if lowered in {"true", "false"}:
+            return lowered == "true"
+        if re.fullmatch(r"-?\d+", raw):
+            return int(raw)
+        try:
+            return float(raw)
+        except ValueError:
+            return raw
+    return value
 
 
 class ConfigManager:
@@ -77,10 +111,15 @@ class ConfigManager:
         """
         if self._llm_config is None:
             if not self.llm_config_path.exists():
-                logger.warning("LLM config not found, using defaults")
-                self._llm_config = LLMConfig()
+                logger.warning("LLM config not found, using the local Ollama profile")
+                config = LLMConfig()
+                apply_local_profile(config, "ollama")
+                self._llm_config = config
             else:
                 data = self._load_yaml(self.llm_config_path)
+                provider = str(data.get("provider") or "")
+                if provider not in LOCAL_PROVIDERS:
+                    raise ValueError(cloud_provider_message(provider or "(missing)"))
                 # Expand environment variables in API key
                 if "api" in data and "key" in data["api"]:
                     data["api"]["key"] = self._expand_env_vars(data["api"]["key"])
@@ -139,24 +178,41 @@ class ConfigManager:
         self._safety_config = config
         logger.info(f"Saved safety config to {self.safety_config_path}")
 
-    def create_default_configs(self) -> None:
+    def create_default_configs(self, overwrite: bool = False) -> None:
         """Create default configuration files from templates."""
         ensure_dir(self.config_dir)
-        
-        # Get template directory
+
         template_dir = Path(__file__).parent / "templates"
-        
-        # Copy templates
+
         for template_name in ["base.yaml", "llm.yaml", "safety.yaml"]:
             template_path = template_dir / template_name
             target_path = self.config_dir / template_name
-            
-            if not target_path.exists():
-                with open(template_path, "r", encoding="utf-8") as f:
-                    content = f.read()
-                with open(target_path, "w", encoding="utf-8") as f:
-                    f.write(content)
+
+            if overwrite or not target_path.exists():
+                content = template_path.read_text(encoding="utf-8")
+                target_path.write_text(content, encoding="utf-8")
                 logger.info(f"Created config file: {target_path}")
+
+    def initialize(
+        self,
+        provider: str = "ollama",
+        api_key: Optional[str] = None,
+        model: Optional[str] = None,
+        base_url: Optional[str] = None,
+    ) -> None:
+        """Write default configs and apply the selected local runtime profile."""
+        self.create_default_configs(overwrite=True)
+        self._llm_config = None
+        config = self.load_llm_config()
+        apply_local_profile(config, provider)
+        if model:
+            config.model.name = model
+            config.runtime.model = model
+        if base_url:
+            config.api.base_url = base_url
+        if api_key:
+            config.api.key = api_key
+        self.save_llm_config(config)
 
     def get_config_value(self, key: str) -> Any:
         """
@@ -168,17 +224,27 @@ class ConfigManager:
         Returns:
             Configuration value
         """
-        parts = key.split(".")
-        
-        # Determine which config to load
-        if parts[0] == "paths" or parts[0] == "output" or parts[0] == "editor":
+        parts = [part for part in key.split(".") if part]
+        if not parts:
+            raise KeyError(f"Configuration key not found: {key}")
+
+        # Leading "llm." / "safety." selects the file. The rest is the field path.
+        if parts[0] == "llm":
+            config = self.load_llm_config()
+            parts = parts[1:]
+        elif parts[0] == "safety":
+            config = self.load_safety_config()
+            parts = parts[1:]
+        elif parts[0] in ("paths", "output", "editor", "language"):
             config = self.load_base_config()
-        elif parts[0] == "llm" or parts[0] == "provider" or parts[0] == "api" or parts[0] == "model":
+        elif parts[0] in ("provider", "api", "model", "runtime", "retry", "cost"):
             config = self.load_llm_config()
         else:
             config = self.load_safety_config()
-        
-        # Navigate to the value
+
+        if not parts:
+            raise KeyError(f"Configuration key not found: {key}")
+
         value: Any = config
         for part in parts:
             if hasattr(value, part):
@@ -197,24 +263,42 @@ class ConfigManager:
             value: New value
         """
         parts = key.split(".")
-        
-        # Determine which config to modify
-        if parts[0] == "paths" or parts[0] == "output" or parts[0] == "editor":
+        if not parts or any(not part for part in parts):
+            raise KeyError(f"Configuration key not found: {key}")
+
+        # Leading "llm." / "safety." selects the file. The rest is the field path.
+        if parts[0] == "llm":
+            config = self.load_llm_config()
+            save_func = self.save_llm_config
+            parts = parts[1:]
+        elif parts[0] == "safety":
+            config = self.load_safety_config()
+            save_func = self.save_safety_config
+            parts = parts[1:]
+        elif parts[0] in ("paths", "output", "editor", "language"):
             config = self.load_base_config()
             save_func = self.save_base_config
-        elif parts[0] == "llm" or parts[0] == "provider" or parts[0] == "api" or parts[0] == "model":
+        elif parts[0] in ("provider", "api", "model", "runtime", "retry", "cost"):
             config = self.load_llm_config()
             save_func = self.save_llm_config
         else:
             config = self.load_safety_config()
             save_func = self.save_safety_config
-        
-        # Navigate to the parent and set the value
+
+        if not parts:
+            raise KeyError(f"Configuration key not found: {key}")
+
         obj: Any = config
         for part in parts[:-1]:
+            if not hasattr(obj, part):
+                raise KeyError(f"Configuration key not found: {key}")
             obj = getattr(obj, part)
-        
-        setattr(obj, parts[-1], value)
+
+        leaf = parts[-1]
+        if not hasattr(obj, leaf):
+            raise KeyError(f"Configuration key not found: {key}")
+        current = getattr(obj, leaf)
+        setattr(obj, leaf, _coerce_config_value(current, value))
         save_func(config)
 
     def _load_yaml(self, path: Path) -> Dict[str, Any]:
