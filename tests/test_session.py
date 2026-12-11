@@ -56,7 +56,8 @@ def test_session_recent_context():
 
 
 def test_parse_slash_commands():
-    assert parse_slash("hello") is None
+    assert parse_slash("hello") == ("hello", "")
+    assert resolve("hello") is None
     assert parse_slash("/help") == ("help", "")
     assert parse_slash("/resume abc123") == ("resume", "abc123")
     assert parse_slash("/") == ("help", "")
