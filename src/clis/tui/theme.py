@@ -1,4 +1,10 @@
-"""Terminal appearance helpers for transparent / light-dark adaptive TUI."""
+"""
+Terminal appearance helpers for transparent / light-dark adaptive TUI.
+
+Default theme is ``textual-ansi`` so the terminal's own background (including
+transparency in Warp/iTerm) shows through. Ctrl+T in the app cycles
+ansi → dark → light.
+"""
 
 from __future__ import annotations
 
@@ -12,15 +18,14 @@ def detect_appearance() -> Appearance:
     """
     Best-effort detect whether the terminal is dark or light.
 
-    Uses COLORFGBG (common in xterm-compatible terminals):
-    ``foreground;background`` where background 0–7 ≈ dark, 8–15 ≈ light.
+    Uses COLORFGBG (xterm-compatible): ``foreground;background`` where
+    background 0–7 ≈ dark palette, 8–15 ≈ light.
     """
     colorfgbg = os.environ.get("COLORFGBG", "")
     if ";" in colorfgbg:
         try:
             _fg, bg = colorfgbg.split(";")[:2]
             bg_i = int(bg.strip())
-            # 0-7 typically dark palette slots; 8-15 light
             if 0 <= bg_i <= 7:
                 return "dark"
             if 8 <= bg_i <= 15:
@@ -28,7 +33,6 @@ def detect_appearance() -> Appearance:
         except ValueError:
             pass
 
-    # macOS Terminal / some apps
     theme = (os.environ.get("TERM_THEME") or os.environ.get("ITERM_PROFILE") or "").lower()
     if "light" in theme or "solarized light" in theme:
         return "light"
@@ -40,11 +44,10 @@ def detect_appearance() -> Appearance:
 
 def preferred_textual_theme(appearance: Optional[Appearance] = None) -> str:
     """
-    Choose a Textual theme name.
+    Choose initial Textual theme name.
 
-    ``textual-ansi`` keeps ANSI colors so the terminal's own background
-    (including transparency) shows through.
+    Always prefers ``textual-ansi`` for transparency + terminal palette follow.
+    ``appearance`` is reserved for future auto dark/light without ANSI.
     """
-    appearance = appearance or detect_appearance()
-    # ANSI theme = best transparency + follows terminal palette
+    _ = appearance or detect_appearance()
     return "textual-ansi"
