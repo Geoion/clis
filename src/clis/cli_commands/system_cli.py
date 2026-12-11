@@ -83,14 +83,12 @@ def doctor() -> None:
         llm_table.add_row("Provider", llm_config.provider)
         llm_table.add_row("Model", llm_config.model.name)
         
-        # Check API key
-        if llm_config.provider != "ollama":
+        if llm_config.provider == "unsloth":
             import os
-            env_key = f"{llm_config.provider.upper()}_API_KEY"
-            if os.environ.get(env_key):
-                llm_table.add_row("API Key", f"✅ Set (${env_key})")
+            if llm_config.api.key or os.environ.get("UNSLOTH_API_KEY"):
+                llm_table.add_row("API Key", "set")
             else:
-                llm_table.add_row("API Key", f"❌ Not set (${env_key})")
+                llm_table.add_row("API Key", "missing (UNSLOTH_API_KEY)")
         
         console.print(llm_table)
         
@@ -137,82 +135,97 @@ def doctor() -> None:
     console.print("  • Run [cyan]clis config show[/cyan] to view configuration")
 
 
+def _choose_detected_model(models, explicit_provider: bool):
+    """Pick a model the running server already listed."""
+    if not models:
+        return None
+    if len(models) == 1 or explicit_provider:
+        return models[0]
+    click.echo("Loaded models:")
+    for index, name in enumerate(models, start=1):
+        click.echo(f"  {index}. {name}")
+    pick = click.prompt(
+        "Select model",
+        type=click.Choice([str(number) for number in range(1, len(models) + 1)]),
+        default="1",
+    )
+    return models[int(pick) - 1]
+
+
 @click.command(name="init")
 @click.option(
     "--provider",
-    type=click.Choice(["deepseek", "ollama", "openai", "anthropic", "qwen", "openrouter"]),
-    help="LLM provider to use",
+    type=click.Choice(["ollama", "strata", "unsloth"]),
+    help="Local runtime to use",
 )
 def init(provider: str = None) -> None:
-    """Initialize CLIS configuration (interactive wizard)
-    
-    This will create configuration files in ~/.clis/config/ with
-    detailed comments in both English and Chinese.
+    """Initialize CLIS configuration for a local runtime.
+
+    This writes configuration files in ~/.clis/config/.
     """
     from clis.config import ConfigManager
-    
-    click.echo("🚀 Welcome to CLIS!")
+
+    click.echo("Welcome to CLIS.")
     click.echo()
-    
+
     config_manager = ConfigManager()
-    
-    # Check if config already exists
+
     if config_manager.config_exists():
-        if not click.confirm("⚠️  Configuration already exists. Overwrite?", default=False):
+        if not click.confirm("Configuration already exists. Overwrite?", default=False):
             click.echo("Initialization cancelled.")
             return
-    
-    click.echo("Let's set up your CLIS configuration...")
+
+    from clis.agent.runtime_ctl import (
+        detect_local_runtimes,
+        format_runtime_scan,
+        preferred_runtime_index,
+    )
+
+    explicit = provider is not None
+    presences = detect_local_runtimes()
+    click.echo(format_runtime_scan(presences))
     click.echo()
-    
-    # Step 1: Choose LLM provider
+
     if provider is None:
-        click.echo("📋 Step 1: Choose your LLM provider")
-        click.echo()
-        click.echo("Available providers:")
-        click.echo("  1. DeepSeek (Recommended) - Low cost, high quality")
-        click.echo("  2. Ollama - Local, completely offline")
-        click.echo("  3. OpenAI - GPT-4, GPT-3.5")
-        click.echo("  4. Anthropic - Claude")
-        click.echo("  5. Qwen - Qwen (Tongyi Qianwen)")
-        click.echo("  6. OpenRouter - Access multiple models")
-        click.echo()
-        
+        default_index = preferred_runtime_index(presences)
         choice = click.prompt(
-            "Select provider",
-            type=click.Choice(["1", "2", "3", "4", "5", "6"]),
-            default="1",
+            "Select runtime",
+            type=click.Choice(["1", "2", "3"]),
+            default=str(default_index + 1),
         )
-        
-        provider_map = {
-            "1": "deepseek",
-            "2": "ollama",
-            "3": "openai",
-            "4": "anthropic",
-            "5": "qwen",
-            "6": "openrouter",
-        }
-        provider = provider_map[choice]
-    
-    click.echo(f"\n✅ Selected provider: {provider}")
-    
-    # Step 2: API Key (if needed)
-    if provider != "ollama":
-        click.echo(f"\n📋 Step 2: Set up API key for {provider}")
-        click.echo()
-        click.echo(f"You can either:")
-        click.echo(f"  1. Set environment variable: export {provider.upper()}_API_KEY='your-key'")
-        click.echo(f"  2. Enter it here (will be saved to config)")
-        click.echo()
-        
-        if not click.confirm("Do you want to enter API key now?", default=False):
-            click.echo(f"\n⚠️  Remember to set {provider.upper()}_API_KEY environment variable")
-    
-    # Initialize configuration
-    click.echo("\n📝 Creating configuration files...")
+        provider = presences[int(choice) - 1].provider
+
+    selected = next(item for item in presences if item.provider == provider)
+    click.echo(f"\nSelected runtime: {provider}")
+    if not selected.installed and not selected.running:
+        click.echo(
+            f"{provider} is not on PATH and its default server is not running. "
+            "The config will still be written."
+        )
+
+    model = _choose_detected_model(selected.models, explicit_provider=explicit)
+    if model:
+        click.echo(f"Using model {model}")
+    else:
+        click.echo("No loaded model was reported. llm.yaml keeps the name qwen4 until /model.")
+
+    api_key = None
+    if provider == "unsloth":
+        click.echo("\nUnsloth requests need an API key (sk-unsloth-...).")
+        if click.confirm("Enter the API key now?", default=False):
+            api_key = click.prompt("API key", hide_input=True)
+        else:
+            click.echo("Set UNSLOTH_API_KEY or put the key in llm.yaml before the first request.")
+
+    click.echo("\nCreating configuration files...")
     try:
-        config_manager.initialize()
-        click.echo("✅ Configuration files created successfully!")
+        config_manager.initialize(
+            provider,
+            api_key=api_key,
+            model=model,
+            base_url=selected.base_url if selected.running else None,
+        )
+        click.echo("Configuration files created.")
         
         from clis.utils.platform import get_clis_dir
         config_dir = get_clis_dir() / "config"
@@ -226,7 +239,7 @@ def init(provider: str = None) -> None:
         click.echo("\nNext steps:")
         click.echo("  • Run [cyan]clis doctor[/cyan] to verify installation")
         click.echo("  • Run [cyan]clis skill list[/cyan] to see available skills")
-        click.echo("  • Run [cyan]clis run \"your query\"[/cyan] to start using CLIS")
+        click.echo("  • Run clis to open the TUI")
         
     except Exception as e:
         click.echo(f"\n❌ Error: {e}")
