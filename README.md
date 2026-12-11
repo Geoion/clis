@@ -2,11 +2,11 @@
 
 <div align="center">
 
-**Claude Code Skills Alternative for DeepSeek/Qwen/Ollama**
+**Local coding agent for Ollama, Strata, and Unsloth**
 
 [![Python Version](https://img.shields.io/badge/python-3.8%2B-blue)](https://www.python.org/downloads/)
 [![License](https://img.shields.io/badge/license-Apache%202.0-green)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.1.1-orange)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.2.0-orange)](CHANGELOG.md)
 
 [Quick Start](#-quick-start) • [Usage](#-usage) • [Commands](#-commands) • [Documentation](#-documentation)
 
@@ -16,17 +16,16 @@
 
 ## 🎯 What is CLIS?
 
-**CLIS** (Command Line Intelligence System) brings Claude Code's intelligent tool calling capabilities to open-source LLMs with advanced self-healing architecture:
+**CLIS** (Command Line Intelligence System) is a terminal coding agent for a local model on this machine. Cloud APIs stay with Pi and Oh My Pi. CLIS talks to Ollama, Strata, or Unsloth.
 
-- ✅ **Self-Healing PEVL Architecture** - Plan-Execute-Verify Loop with auto-replanning ⭐ NEW
-- ✅ **Hybrid Model Strategy** - R1 planning + Chat execution (62% cost savings vs pure R1)
-- ✅ **Intelligent Mode Selection** - R1 auto-selects optimal mode (no manual --mode needed) ⭐ NEW
-- ✅ **96% cost savings** - < $0.003/query (DeepSeek) vs $20/month (Claude Code)
-- ✅ **42 tools** - Complete editing, search, analysis capabilities
-- ✅ **Intelligent Memory** - AI automatically references historical task experience
-- ✅ **Open Skills System** - Customizable domain knowledge (vs Claude's closed skills)
-- ✅ **Offline mode** - Ollama support for complete privacy
-- ✅ **Cross-platform** - Windows/macOS/Linux
+- ✅ **Interactive TUI** - Run `clis` to open a full-screen chat UI (Textual)
+- ✅ **Headless mode** - `clis -p "query"` for scripts and CI
+- ✅ **Session resume** - `--resume` / `--continue` and `/resume` in the TUI
+- ✅ **Local runtimes** - `/runtime ollama|strata|unsloth`, `/context 256k`
+- ✅ **Native tool calls** - one short system prompt, tool results kept as titled blocks
+- ✅ **42 tools** - Editing, search, analysis, git, docker, system
+- ✅ **Open Skills System** - Customizable domain knowledge
+- ✅ **Cross-platform** - Windows/macOS/Linux (Warp / Starship / Oh My Posh compatible)
 
 ---
 
@@ -46,70 +45,97 @@ pip install -e .
 ### Initialize
 
 ```bash
-# Interactive setup
+# Looks for ollama, strata, and unsloth on PATH, and lists models
+# already loaded by a running server. Nothing is launched.
 clis init
 
-# Or specify provider
-clis init --provider deepseek  # Low cost (recommended)
-clis init --provider ollama     # Free, offline
-clis init --provider qwen       # Chinese-optimized
+# Or choose the local runtime (default is Ollama)
+clis init --provider ollama
+clis init --provider strata
+clis init --provider unsloth
 ```
 
 ### First Command
 
 ```bash
-# Auto mode (default) - R1 selects optimal strategy
-clis run "create Flask web service"
-clis run "list all Python files"
-clis run "show my git changes"
+# Interactive TUI (default)
+clis
 
-# Manual mode selection
-clis run "simple task" --mode=fast     # Quick execution
-clis run "complex task" --mode=auto    # PEVL with self-healing
+# Resume sessions
+clis --continue
+clis --resume <session_id>
+
+# Headless one-shot (scripts / CI)
+clis -p "list all Python files"
+clis -p "show my git changes"
 ```
+
+**Migration:** `clis run "…"` → `clis -p "…"`; there is no `clis chat` — just run `clis`.
 
 ---
 
 ## 💡 Usage
 
-### Git Workflow (Complete)
+Open the TUI with `clis`, then type natural language (or use `-p` for one-shot):
+
+### Git Workflow
 
 ```bash
-clis run "show git status"
-clis run "show my changes"
-clis run "commit modified files by directory"
-clis run "push to remote"
-clis run "create a new feature branch"
-clis run "pull latest changes from main"
+clis -p "show git status"
+clis -p "show my changes"
+clis -p "commit modified files by directory"
+clis -p "push to remote"
 ```
 
 ### Docker Management
 
 ```bash
-clis run "list running containers"
-clis run "show logs of web-app"
-clis run "restart web container"
-clis run "show container stats"
+clis -p "list running containers"
+clis -p "show logs of web-app"
+clis -p "show container stats"
 ```
 
 ### Code Editing & Analysis
 
 ```bash
-clis run "find all TODOs in Python files"
-clis run "replace print with logger in main.py"
-clis run "check linter errors in src/"
-clis run "show me functions matching pattern 'async def.*'"
+clis -p "find all TODOs in Python files"
+clis -p "replace print with logger in main.py"
+clis -p "check linter errors in src/"
 ```
 
 ### System & Background Tasks
 
 ```bash
-clis run "show system info"
-clis run "is port 8000 open?"
-clis run "show top CPU processes"
-clis run "start dev server in background"
-clis run "list background processes"
+clis -p "show system info"
+clis -p "is port 8000 open?"
+clis -p "start dev server in background"
 ```
+
+### TUI keys & slash commands
+
+Oh My Pi–style editor with Warp-style context tags above the input.
+
+The composer stays on the agent. On open, the word CLIS draws in the transcript one letter at a time, then the version sits under it. Type `/` to open built-in commands. `/effort` (also `/thinking`) sets the thinking level: `off`, `low`, `medium`, `high`. `/config list`, `/config get <key>`, and `/config set <key> <value>` read and write `~/.clis/config/llm.yaml`. `model.reasoning_effort` is the switch; `model.hide_thinking` only hides the transcript.
+
+| Action | How |
+|--------|-----|
+| Send | Enter |
+| Newline | Alt+Enter / Ctrl+J |
+| Open commands | Type `/` |
+| Move in the list | ↑↓ |
+| Complete the highlighted command | Tab |
+| Run the highlighted command | Enter |
+| Cancel turn / close the list | Esc |
+| Quit | Ctrl+C / Ctrl+D / `/exit` |
+| Theme | Ctrl+T cycles `textual-ansi` (transparent) / dark / light |
+
+The TUI screen background is **transparent** and defaults to Textual's `textual-ansi` theme so it follows your terminal dark/light appearance (including Warp/iTerm transparency).
+
+
+### Terminal notes
+
+- **Starship / Oh My Posh**: shell prompts restore after you exit the TUI.
+- **Warp**: enable *Mouse and Scroll Reporting* for mouse/scroll; keyboard shortcuts work without it.
 
 ---
 
@@ -120,14 +146,13 @@ AI **automatically references** similar historical task experience:
 
 ```bash
 # First time doing something
-clis run "configure Docker container"
+clis -p "configure Docker container"
 # → AI learns from scratch
 
 # Second time doing something similar
-clis run "deploy Docker service"
-# → 💡 AI automatically finds previous Docker tasks
-# → 💡 Automatically references historical experience and solutions
-# → Faster and more accurate!
+clis -p "deploy Docker service"
+# → AI automatically finds previous Docker tasks
+# → Automatically references historical experience and solutions
 ```
 
 ### Manual History Search
@@ -154,11 +179,14 @@ clis memory cleanup
 ### Core Commands
 
 ```bash
-# Run query (tool calling enabled by default)
-clis run "your query"
+# Interactive TUI
+clis
+clis --continue
+clis --resume <session_id>
 
-# Disable tool calling
-clis run "your query" --no-tool-calling
+# Headless one-shot
+clis -p "your query"
+clis -p "your query" --verbose
 
 # Create custom skill
 clis skill create "skill-name"
@@ -172,9 +200,6 @@ clis config show
 
 # Check health
 clis doctor
-
-# Debug mode
-clis --verbose run "your query"
 ```
 
 ---
@@ -243,39 +268,31 @@ clis --verbose run "your query"
 
 ### Provider Setup
 
-**DeepSeek (Recommended for Cost)**
+**Ollama**
 ```bash
-clis init --provider deepseek
-export DEEPSEEK_API_KEY="your-key"
-# Cost: ~$0.003/query
-```
-
-**Ollama (Recommended for Privacy)**
-```bash
-# Install Ollama from https://ollama.ai
-ollama pull llama3
+ollama pull qwen4
 clis init --provider ollama
-# Cost: $0 (completely free)
 ```
 
-**Qwen (Chinese-Optimized)**
+**Strata or Unsloth**
 ```bash
-clis init --provider qwen
-export QWEN_API_KEY="your-key"
+clis init --provider strata
+clis init --provider unsloth
+# Context changes relaunch the server only after confirmation:
+# /context 256k --restart
 ```
 
 ### Context Window Configuration
 
-Edit `~/.clis/config/llm.yaml`:
+Edit `~/.clis/config/llm.yaml`, or run `/context 256k` in the TUI:
 
 ```yaml
+provider: ollama
 model:
-  name: deepseek-v4-flash
+  name: qwen4
   context:
-    window_size: 1000000    # deepseek-v4-flash/pro: 1M, deepseek-coder: 128K
-    auto_chunk: true        # Enable automatic file chunking
-    chunk_overlap: 200      # Overlap lines between chunks
-    reserved_tokens: 4000   # Reserved for system prompt
+    window_size: 262144
+    desired_window: 262144
 ```
 
 ## 🌟 Key Features
@@ -333,6 +350,13 @@ All tools have explicit risk scores and confirmation requirements. Configure beh
 ---
 
 ## 📝 Changelog
+
+### v0.2.0 (2026-12-12)
+
+- **Local only** — Ollama, Strata, and Unsloth. Cloud providers are no longer called.
+- **Interactive TUI** — `clis` opens a Textual chat UI (sessions, slash commands, cancel)
+- **Headless `-p/--print`** — replaces `clis run` for scripts/CI
+- **Removed** — `clis run` as a product command (migration stub remains)
 
 ### v0.1.1 (2026-04-30)
 
