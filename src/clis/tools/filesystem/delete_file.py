@@ -66,7 +66,7 @@ class DeleteFileTool(Tool):
         Execute file deletion.
         
         Note: This tool should ALWAYS be called with user confirmation.
-        The InteractiveAgent should handle confirmation before calling this.
+        The caller should confirm before invoking this tool.
         """
         try:
             path_obj = Path(path).expanduser().resolve()
