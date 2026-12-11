@@ -141,6 +141,6 @@ class LLMProvider(ABC):
         Returns:
             Estimated cost in CNY
         """
-        # Default implementation (override in subclasses for accurate pricing)
-        # Assuming DeepSeek pricing: ¥0.001/1K tokens
+        # Local runtimes are not billed. This placeholder stays for callers
+        # that still print a cost figure.
         return (input_tokens + output_tokens) / 1000 * 0.001
