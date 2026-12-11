@@ -94,11 +94,12 @@ class FileChunker:
     
     @property
     def effective_threshold(self) -> int:
-        """Calculate effective chunk threshold in tokens."""
-        if self.chunk_threshold > 0:
-            return self.chunk_threshold
-        # Auto: use 60% of (window_size - reserved) for file content
-        return int((self.window_size - self.reserved_tokens) * 0.6)
+        """Quality cap for one file block, bounded by the context window."""
+        from clis.config.context_budget import file_chunk_threshold
+
+        return file_chunk_threshold(
+            self.window_size, self.reserved_tokens, self.chunk_threshold
+        )
     
     @property
     def max_lines_per_chunk(self) -> int:
@@ -330,25 +331,10 @@ class FileChunker:
         )
 
 
-# Preset configurations for supported models
-# Note: CLIS primarily supports DeepSeek, Qwen, and Ollama
-# For Ollama, context window depends on the specific model running locally
+# Preset context sizes for local models. One file block is still capped
+# by the quality limit in context_budget, not by these window numbers.
 MODEL_PRESETS = {
-    # DeepSeek (API)
-    "deepseek-v4-flash": {"window_size": 1000000},
-    "deepseek-v4-pro": {"window_size": 1000000},
-    "deepseek-chat": {"window_size": 64000},
-    "deepseek-coder": {"window_size": 128000},
-    "deepseek-reasoner": {"window_size": 64000},
-    
-    # Qwen (API)
-    "qwen-plus": {"window_size": 32000},
-    "qwen-turbo": {"window_size": 8000},
-    "qwen-max": {"window_size": 128000},
-    "qwen-long": {"window_size": 1000000},  # Long context model
-    
-    # Ollama local models (context depends on your local setup)
-    # These are common defaults, adjust based on your model's actual config
+    "qwen4": {"window_size": 262144},
     "llama3": {"window_size": 8192},
     "llama3:8b": {"window_size": 8192},
     "llama3:70b": {"window_size": 8192},
@@ -364,8 +350,6 @@ MODEL_PRESETS = {
     "gemma": {"window_size": 8192},
     "gemma2": {"window_size": 8192},
     "yi": {"window_size": 4096},
-    "deepseek-v2": {"window_size": 128000},
-    "deepseek-coder-v2": {"window_size": 128000},
 }
 
 
