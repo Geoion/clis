@@ -1,4 +1,8 @@
-"""High-level session create / resume helpers."""
+"""
+High-level session create / resume helpers.
+
+``continue_latest()`` powers ``clis --continue``.
+"""
 
 from __future__ import annotations
 
