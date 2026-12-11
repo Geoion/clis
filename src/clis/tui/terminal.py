@@ -1,4 +1,9 @@
-"""Terminal capability helpers for TUI lifecycle and Warp compatibility."""
+"""
+Terminal capability helpers for TUI lifecycle and Warp compatibility.
+
+``require_tty_or_exit`` blocks launching the TUI when stdin is not a TTY
+(pipes should use ``clis -p`` instead).
+"""
 
 from __future__ import annotations
 
