@@ -1,4 +1,9 @@
-"""Session data models for multi-turn conversations."""
+"""
+Session data models for multi-turn conversations.
+
+Persisted by SessionStore under ``~/.clis/sessions/<id>.json``.
+``permission_mode`` is reserved for Phase C (default / accept_edits / …).
+"""
 
 from __future__ import annotations
 
@@ -54,35 +59,22 @@ class Session(BaseModel):
         self.touch()
         return msg
 
-    def recent_context(self, max_messages: int = 20, max_chars: int = 12000) -> str:
+    def recent_context(
+        self,
+        max_messages: Optional[int] = None,
+        max_chars: Optional[int] = None,
+    ) -> str:
         """
-        Build a compact transcript string for injecting into the next turn.
+        Build a transcript for the next turn.
 
-        Args:
-            max_messages: Max messages from the end of the transcript
-            max_chars: Soft character budget for the context block
-
-        Returns:
-            Formatted conversation history, or empty string if none
+        User messages are kept in full. Long tool and assistant bodies are
+        shortened. ``max_messages`` and ``max_chars`` drop older non-user
+        lines only.
         """
         if not self.messages:
             return ""
+        from clis.session.transcript import render_transcript
 
-        selected = self.messages[-max_messages:]
-        lines: List[str] = []
-        for msg in selected:
-            label = msg.role.upper()
-            text = msg.content.strip()
-            if msg.role == "tool":
-                tool_name = msg.meta.get("tool", "tool")
-                text = f"[{tool_name}] {text}"
-            lines.append(f"{label}: {text}")
-
-        block = "\n".join(lines)
-        if len(block) > max_chars:
-            block = block[-max_chars:]
-            # Avoid starting mid-line
-            nl = block.find("\n")
-            if nl != -1:
-                block = block[nl + 1 :]
-        return block
+        return render_transcript(
+            self.messages, max_messages=max_messages, max_chars=max_chars
+        )
