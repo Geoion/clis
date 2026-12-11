@@ -1,4 +1,4 @@
-"""Headless one-shot runner for clis -p/--print."""
+"""Headless one-shot runner for ``clis -p/--print`` (no TUI)."""
 
 from __future__ import annotations
 
@@ -10,6 +10,13 @@ import click
 from clis.agent.session_agent import SessionAgent
 from clis.config import ConfigManager
 from clis.session.manager import SessionManager
+
+
+def _thinking_hidden(config_manager: ConfigManager) -> bool:
+    try:
+        return bool(config_manager.load_llm_config().model.hide_thinking)
+    except Exception:
+        return False
 
 
 def run_print(
@@ -40,7 +47,17 @@ def run_print(
     try:
         if verbose:
             for event in agent.run_turn(query):
-                if event.type == "tool_start":
+                if event.type == "stats" and event.content:
+                    click.echo(f"[stats] {event.content}", err=True)
+                elif (
+                    event.type == "thinking"
+                    and not event.meta.get("prompt_tokens")
+                    and not _thinking_hidden(config_manager)
+                ):
+                    text = (event.content or "").strip()
+                    if text:
+                        click.echo(f"[thinking]\n{text}\n", err=True)
+                elif event.type == "tool_start":
                     click.echo(f"[tool] {event.content}", err=True)
                 elif event.type == "tool_result":
                     preview = event.content[:200].replace("\n", " ")
