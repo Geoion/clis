@@ -5,6 +5,7 @@ from clis.tui.widgets.composer import Composer
 from clis.tui.widgets.input_panel import InputPanel
 from clis.tui.widgets.message_list import MessageList
 from clis.tui.widgets.prompt_tags import PromptTags, collect_context_tags
+from clis.tui.widgets.shell_card import ShellCard
 from clis.tui.widgets.status_bar import StatusBar
 
 __all__ = [
@@ -13,6 +14,7 @@ __all__ = [
     "InputPanel",
     "MessageList",
     "PromptTags",
+    "ShellCard",
     "StatusBar",
     "collect_context_tags",
 ]
