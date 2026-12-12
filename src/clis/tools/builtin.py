@@ -23,7 +23,7 @@ class ListFilesTool(Tool):
     
     @property
     def description(self) -> str:
-        return "List files in a directory. Can filter by pattern (e.g., '*.py', '*.md')."
+        return "List file names in a directory. pattern filters names, such as *.py. Set recursive to walk subdirectories."
     
     @property
     def parameters(self) -> Dict[str, Any]:
@@ -121,10 +121,7 @@ class ReadFileTool(Tool):
     
     @property
     def description(self) -> str:
-        return (
-            "Read file content. Supports intelligent chunking for large files. "
-            "Use chunk_index to read specific chunks of large files."
-        )
+        return "Read a text file. Use max_lines or chunk_index when the file is long."
     
     @property
     def parameters(self) -> Dict[str, Any]:
@@ -309,7 +306,7 @@ class ExecuteCommandTool(Tool):
     
     @property
     def description(self) -> str:
-        return "Execute a shell command and return its output. Use with caution."
+        return "Run one shell command and return its output. Use this for git, docker, tests, and lint."
     
     @property
     def parameters(self) -> Dict[str, Any]:
@@ -472,142 +469,3 @@ class ExecuteCommandTool(Tool):
             return f"Command '{cmd_name}' not found. Check if it's installed or if spelling is correct"
         
         return None
-
-
-class GitStatusTool(Tool):
-    """Get git repository status."""
-    
-    @property
-    def name(self) -> str:
-        return "git_status"
-    
-    @property
-    def description(self) -> str:
-        return "Get the status of the git repository, including modified, added, and untracked files."
-    
-    @property
-    def parameters(self) -> Dict[str, Any]:
-        return {
-            "type": "object",
-            "properties": {
-                "short": {
-                    "type": "boolean",
-                    "description": "Use short format (default: true)",
-                    "default": True
-                }
-            },
-            "required": []
-        }
-    
-    def execute(self, short: bool = True) -> ToolResult:
-        """Execute git status."""
-        try:
-            cmd = ["git", "status"]
-            if short:
-                cmd.append("--short")
-            
-            result = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=5
-            )
-            
-            if result.returncode != 0:
-                return ToolResult(
-                    success=False,
-                    output="",
-                    error="Not a git repository or git command failed"
-                )
-            
-            output = result.stdout.strip()
-            if not output:
-                output = "Working tree clean (no changes)"
-            
-            return ToolResult(
-                success=True,
-                output=output,
-                metadata={"clean": not result.stdout.strip()}
-            )
-        
-        except Exception as e:
-            logger.error(f"Error getting git status: {e}")
-            return ToolResult(
-                success=False,
-                output="",
-                error=f"Error getting git status: {str(e)}"
-            )
-
-
-class DockerPsTool(Tool):
-    """List running Docker containers."""
-    
-    @property
-    def name(self) -> str:
-        return "docker_ps"
-    
-    @property
-    def description(self) -> str:
-        return "List Docker containers (running or all)."
-    
-    @property
-    def parameters(self) -> Dict[str, Any]:
-        return {
-            "type": "object",
-            "properties": {
-                "all": {
-                    "type": "boolean",
-                    "description": "Show all containers (default: only running)",
-                    "default": False
-                }
-            },
-            "required": []
-        }
-    
-    def execute(self, all: bool = False) -> ToolResult:
-        """Execute docker ps."""
-        try:
-            cmd = ["docker", "ps", "--format", "{{.Names}}\t{{.Status}}\t{{.Image}}"]
-            if all:
-                cmd.append("-a")
-            
-            result = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=5
-            )
-            
-            if result.returncode != 0:
-                return ToolResult(
-                    success=False,
-                    output="",
-                    error="Docker command failed. Is Docker running?"
-                )
-            
-            output = result.stdout.strip()
-            if not output:
-                output = "No containers found"
-            else:
-                # Format output
-                lines = output.split('\n')
-                formatted = "Docker containers:\n"
-                for line in lines:
-                    parts = line.split('\t')
-                    if len(parts) >= 3:
-                        formatted += f"  • {parts[0]} ({parts[1]}) - {parts[2]}\n"
-                output = formatted.rstrip()
-            
-            return ToolResult(
-                success=True,
-                output=output,
-                metadata={"count": len(output.split('\n')) if output != "No containers found" else 0}
-            )
-        
-        except Exception as e:
-            logger.error(f"Error listing Docker containers: {e}")
-            return ToolResult(
-                success=False,
-                output="",
-                error=f"Error listing Docker containers: {str(e)}"
-            )
