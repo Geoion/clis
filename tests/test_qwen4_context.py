@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -9,16 +10,20 @@ import pytest
 from clis.agent.context_pack import (
     ArtifactStore,
     ensure_user_section,
+    keep_latest_reasoning,
     microcompact_messages,
     prepare_conversation,
     zero_call_compact,
 )
-from clis.agent.local_loop import select_tools
+from clis.agent.episodic_memory import EpisodicMemory
+from clis.agent.local_loop import TurnCallCache, _attach_skill_note, select_tools, tool_schema
 from clis.agent.providers.chat_types import ChatMessage
+from clis.agent.providers.local_openai import _sse_data
 from clis.agent.providers.payloads import (
+    StreamAssembler,
+    format_token_rate,
     ollama_chat_payload,
     openai_chat_payload,
-    format_token_rate,
     parse_openai_chat,
 )
 from clis.agent.runtime_ctl import (
@@ -31,6 +36,7 @@ from clis.agent.runtime_ctl import (
     strata_argv,
     unsloth_argv,
 )
+from clis.agent.working_memory import WorkingMemory
 from clis.config.context_budget import compact_threshold
 from clis.config.context_size import format_context_size, parse_context_size
 from clis.config.manager import ConfigManager
@@ -39,7 +45,9 @@ from clis.config.profiles import (
     apply_local_profile,
     apply_thinking_level,
     effective_sampling,
+    ollama_think_value,
     save_thinking_level,
+    step_reasoning_effort,
 )
 from clis.session.models import Session
 from clis.tools.filesystem.file_chunker import FileChunker
@@ -87,6 +95,25 @@ def test_sampling_profile_and_payloads():
     assert ollama["think"] is True
     assert "num_ctx" not in ollama
 
+    leveled = ollama_chat_payload(
+        "qwen4",
+        [ChatMessage(role="user", content="hi")],
+        think="low",
+        presence_penalty=1.5,
+    )
+    assert leveled["think"] == "low"
+    assert leveled["options"]["presence_penalty"] == 1.5
+    quiet = ollama_chat_payload(
+        "qwen4",
+        [ChatMessage(role="user", content="hi")],
+        think=False,
+        presence_penalty=0.0,
+    )
+    assert quiet["think"] is False
+    assert quiet["options"]["presence_penalty"] == 0.0
+    assert ollama_think_value("none") is False
+    assert ollama_think_value("high") == "high"
+
     openai = openai_chat_payload(
         "qwen4",
         [ChatMessage(role="assistant", content="done", reasoning="checked the file")],
@@ -129,6 +156,140 @@ def test_sampling_profile_and_payloads():
     assert "+" not in format_token_rate(timed)
     assert parsed.tool_calls[0].name == "read_file"
     assert parsed.tool_calls[0].arguments["path"] == "a.py"
+
+
+def test_stream_chunks_join_text_and_tool_calls():
+    ollama = StreamAssembler()
+    ollama.add_ollama({"message": {"thinking": "look "}, "done": False})
+    ollama.add_ollama({"message": {"thinking": "here"}, "done": False})
+    ollama.add_ollama({"message": {"content": "ok"}, "done": False})
+    ollama.add_ollama(
+        {
+            "message": {
+                "tool_calls": [
+                    {"function": {"name": "read_file", "arguments": {"path": "a.py"}}}
+                ]
+            },
+            "done": True,
+            "prompt_eval_count": 10,
+            "eval_count": 4,
+            "eval_duration": 2_000_000_000,
+        }
+    )
+    ollama_result = ollama.finish_ollama()
+    assert ollama_result.reasoning == "look here"
+    assert ollama_result.content == "ok"
+    assert ollama_result.tool_calls[0].name == "read_file"
+    assert ollama_result.tool_calls[0].arguments["path"] == "a.py"
+    assert ollama_result.prompt_tokens == 10
+    assert ollama_result.decode_per_second == 2.0
+
+    openai = StreamAssembler()
+    openai.add_openai({"choices": [{"delta": {"reasoning_content": "why"}}]})
+    openai.add_openai({"choices": [{"delta": {"content": "hi"}}]})
+    openai.add_openai(
+        {
+            "choices": [
+                {
+                    "delta": {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "1",
+                                "function": {"name": "grep", "arguments": ""},
+                            }
+                        ]
+                    }
+                }
+            ]
+        }
+    )
+    openai.add_openai(
+        {
+            "choices": [
+                {
+                    "delta": {
+                        "tool_calls": [
+                            {"index": 0, "function": {"arguments": '{"pattern":'}}
+                        ]
+                    }
+                }
+            ]
+        }
+    )
+    openai.add_openai(
+        {
+            "choices": [
+                {
+                    "delta": {
+                        "tool_calls": [
+                            {"index": 0, "function": {"arguments": '"x"}'}}
+                        ]
+                    }
+                }
+            ]
+        }
+    )
+    openai.add_openai({"usage": {"prompt_tokens": 3, "completion_tokens": 2}})
+    openai_result = openai.finish_openai()
+    assert openai_result.reasoning == "why"
+    assert openai_result.content == "hi"
+    assert openai_result.tool_calls[0].arguments["pattern"] == "x"
+    assert openai_result.prompt_tokens == 3
+    assert _sse_data('data: {"a": 1}') == '{"a": 1}'
+    assert _sse_data("data: [DONE]") == "[DONE]"
+    assert _sse_data(": keep-alive") is None
+
+
+def test_thinking_streams_through_snapshots_tags_and_tool_calls():
+    snapshots = StreamAssembler()
+    first = snapshots.add_ollama({"message": {"thinking": "look "}, "done": False})
+    second = snapshots.add_ollama({"message": {"thinking": "look here"}, "done": False})
+    assert first.reasoning == "look "
+    assert second.reasoning == "here"
+    assert snapshots.finish_ollama().reasoning == "look here"
+
+    repeated = StreamAssembler()
+    assert repeated.add_ollama({"message": {"thinking": "a"}, "done": False}).reasoning == "a"
+    assert repeated.add_ollama({"message": {"thinking": "a"}, "done": False}).reasoning == "a"
+    assert repeated.finish_ollama().reasoning == "aa"
+
+    tags = StreamAssembler()
+    assert tags.add_openai({"choices": [{"delta": {"content": "<thi"}}]}).reasoning == ""
+    opened = tags.add_openai({"choices": [{"delta": {"content": "nk>\nplan</thi"}}]})
+    closed = tags.add_openai({"choices": [{"delta": {"content": "nk>\nGo"}}]})
+    assert opened.reasoning == "\nplan"
+    assert closed.content == "\nGo"
+    assert tags.finish_openai().reasoning == "\nplan"
+    assert tags.finish_openai().content == "\nGo"
+
+    called = StreamAssembler()
+    piece = called.add_openai(
+        {
+            "choices": [
+                {
+                    "delta": {
+                        "content": "<think>use grep</think>",
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "1",
+                                "function": {"name": "grep", "arguments": '{"pattern":"x"}'},
+                            }
+                        ],
+                    }
+                }
+            ]
+        }
+    )
+    assert piece.seal
+    assert piece.reasoning == "use grep"
+    assert piece.content == ""
+    assert "pattern" not in piece.reasoning
+    result = called.finish_openai()
+    assert result.content == ""
+    assert result.reasoning == "use grep"
+    assert result.tool_calls[0].arguments["pattern"] == "x"
 
 
 def test_runtime_commands_do_not_restart_without_flag(tmp_path: Path):
@@ -364,6 +525,7 @@ def test_select_tools_stays_small():
         "edit_file",
         "write_file",
         "list_files",
+        "execute_command",
         "git_status",
         "git_diff",
         "git_log",
@@ -374,7 +536,122 @@ def test_select_tools_stays_small():
         "get_symbols",
         "docker_ps",
     ]
-    chosen = select_tools([Fake(name) for name in names], "show git status and the branch")
-    assert len(chosen) <= 8
-    assert chosen[0].name == "read_file"
-    assert any(tool.name == "git_status" for tool in chosen)
+    tools = [Fake(name) for name in names]
+    core = [
+        "read_file",
+        "grep",
+        "edit_file",
+        "write_file",
+        "list_files",
+        "execute_command",
+    ]
+    for query in ("show git status and the branch", "fix the bug in foo.py", "grep the repo"):
+        chosen = select_tools(tools, query)
+        assert [tool.name for tool in chosen] == core
+
+
+def test_core_tool_schemas_omit_duplicate_fields():
+    from clis.tools.builtin import ExecuteCommandTool, ListFilesTool, ReadFileTool
+    from clis.tools.filesystem.edit_file import EditFileTool
+    from clis.tools.filesystem.grep import GrepTool
+    from clis.tools.filesystem.write_file import WriteFileTool
+
+    tools = [
+        ReadFileTool(),
+        GrepTool(),
+        EditFileTool(),
+        WriteFileTool(),
+        ListFilesTool(),
+        ExecuteCommandTool(),
+    ]
+    schemas = [tool_schema(tool) for tool in tools]
+    blob = json.dumps(schemas)
+    for schema in schemas:
+        params = json.dumps(schema["function"]["parameters"])
+        assert "description" not in params
+    assert "dry_run" not in blob
+    assert "context_lines" not in blob
+    assert len(blob) < 2600
+
+
+def test_git_and_docker_skills_attach_without_tools():
+    from clis.skills import builtin_skills_dir, note_for_query
+    from clis.skills.parser import SkillParser
+    from clis.skills.validator import SkillValidator
+    from clis.tools.registry import get_all_tools
+
+    git = note_for_query("show git status and the branch")
+    assert "execute_command" in git
+    assert "git status --short" in git
+    assert "git_*" in git
+    docker = note_for_query("list docker containers")
+    assert "docker ps -a" in docker
+    assert note_for_query("fix the parser") == ""
+
+    both = note_for_query("commit the image build in the dockerfile")
+    assert "git status --short" in both
+    assert "docker ps -a" in both
+
+    parser = SkillParser()
+    validator = SkillValidator()
+    for stem in ("git", "docker"):
+        skill = parser.parse_file(builtin_skills_dir() / f"{stem}.md")
+        ok, errors = validator.validate(skill)
+        assert ok, errors
+
+    names = {tool.name for tool in get_all_tools()}
+    assert "git_status" not in names
+    assert "git_commit" not in names
+    assert "docker_ps" not in names
+    assert "docker_logs" not in names
+
+    messages = [ChatMessage(role="user", content="show git status")]
+    once = _attach_skill_note(messages, "show git status", git)
+    twice = _attach_skill_note(once, "show git status", git)
+    assert twice[0].content.count("Built-in skill") == 1
+
+
+def test_step_reasoning_effort_drops_after_the_plan():
+    assert step_reasoning_effort("high", 0) == "high"
+    assert step_reasoning_effort("high", 1) == "low"
+    assert step_reasoning_effort("medium", 3) == "low"
+    assert step_reasoning_effort("low", 2) == "low"
+    assert step_reasoning_effort("none", 0) == "none"
+    assert step_reasoning_effort("none", 4) == "none"
+
+
+def test_keep_latest_reasoning_only():
+    older = ChatMessage(role="assistant", content="a", reasoning="old plan")
+    newer = ChatMessage(role="assistant", content="b", reasoning="current step")
+    messages = [
+        ChatMessage(role="user", content="q"),
+        older,
+        ChatMessage(role="tool", content="file text"),
+        newer,
+    ]
+    keep_latest_reasoning(messages)
+    assert older.reasoning == ""
+    assert newer.reasoning == "current step"
+    assert messages[2].content == "file text"
+
+
+def test_repeat_readonly_call_runs_again_after_edit():
+    memory = WorkingMemory()
+    cache = TurnCallCache()
+    args = {"path": "a.py"}
+    assert cache.repeat_hint("read_file", args, memory) is None
+    cache.note("read_file", args, memory, changed=True)
+    hint = cache.repeat_hint("read_file", args, memory)
+    assert hint is not None
+    assert "earlier tool result" in hint
+    cache.note("edit_file", {"path": "a.py", "old_content": "x", "new_content": "y"}, memory, changed=True)
+    assert cache.repeat_hint("read_file", args, memory) is None
+
+
+def test_task_memory_matches_native_tool_stop(tmp_path: Path):
+    memory = EpisodicMemory("s1", memory_dir=str(tmp_path))
+    memory.load_or_create("fix the parser")
+    text = memory.inject_to_prompt(include_log=False)
+    assert '"type": "done"' not in text
+    assert "do not call a tool" in text
+    assert "╭" not in text
