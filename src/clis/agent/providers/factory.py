@@ -36,6 +36,7 @@ def build_local_provider(config: LLMConfig) -> LLMProvider:
             top_p=sampling.get("top_p"),
             top_k=sampling.get("top_k"),
             presence_penalty=sampling.get("presence_penalty"),
+            min_p=0.0,
             think=ollama_think_value(effort),
             keep_alive=config.runtime.keep_alive or "30m",
         )
@@ -51,5 +52,6 @@ def build_local_provider(config: LLMConfig) -> LLMProvider:
         top_p=sampling.get("top_p"),
         top_k=sampling.get("top_k"),
         presence_penalty=sampling.get("presence_penalty"),
+        min_p=0.0,
         reasoning_effort=sampling.get("reasoning_effort"),
     )
