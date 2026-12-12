@@ -11,6 +11,7 @@ from clis.config.profiles import (
     effective_sampling,
     is_local_provider,
     local_generation_tokens,
+    ollama_think_value,
     resolve_desired_window,
 )
 
@@ -23,13 +24,8 @@ def build_local_provider(config: LLMConfig) -> LLMProvider:
     sampling = effective_sampling(config)
     timeout = max(config.api.timeout, LOCAL_PREFILL_TIMEOUT_SECONDS)
     max_tokens = local_generation_tokens(config)
-    think = None
     if config.provider == "ollama":
-        effort = sampling.get("reasoning_effort")
-        if effort == "none":
-            think = False
-        elif effort:
-            think = True
+        effort = str(sampling.get("reasoning_effort") or "high")
         return OllamaProvider(
             base_url=config.api.base_url or "http://127.0.0.1:11434",
             model=config.model.name or "qwen4",
@@ -39,7 +35,8 @@ def build_local_provider(config: LLMConfig) -> LLMProvider:
             num_ctx=resolve_desired_window(config),
             top_p=sampling.get("top_p"),
             top_k=sampling.get("top_k"),
-            think=think,
+            presence_penalty=sampling.get("presence_penalty"),
+            think=ollama_think_value(effort),
             keep_alive=config.runtime.keep_alive or "30m",
         )
 
