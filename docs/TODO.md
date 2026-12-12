@@ -99,7 +99,9 @@ Goal: `clis` launches Textual TUI; remove `run` / `chat`; scripts use `-p/--prin
 ## Phase B — Core Slimming (planned)
 
 - [x] One local tool loop; cloud providers and PEVL are removed
-- [ ] Define core primitive tools; deprecate specialized git/docker wrappers
+- [x] Per-step thinking, latest reasoning only, `execute_command` in the core set, in-turn readonly repeat hint, Ollama think level and presence_penalty
+- [x] Agent prompt is the six primitives only; duplicate git/search/edit schemas stay out, and edit results are a short diff
+- [x] Core prompt is the six primitives. Git and Docker are built-in skills and run through execute_command
 - [x] Working memory stays across turns
 - [x] `/model`, `/runtime`, `/context` persist LLM config (arrow palette still open)
 - [ ] Richer command palette (arrows to select)
@@ -113,7 +115,7 @@ Goal: `clis` launches Textual TUI; remove `run` / `chat`; scripts use `-p/--prin
 
 - [ ] Session permission modes: `default` / `accept_edits` / `bypass` / `plan`
 - [x] Native tool calling for Ollama, Strata, and Unsloth
-- [ ] Streaming token + tool progress in TUI
+- [x] Streaming token + tool progress in TUI
 - [ ] Diff-first edit confirmation
 - [ ] `tui.json` theme / keybinds
 
