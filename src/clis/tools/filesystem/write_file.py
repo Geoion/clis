@@ -20,7 +20,7 @@ class WriteFileTool(Tool):
     
     @property
     def description(self) -> str:
-        return "Write or append content to a file. Creates parent directories if needed. USE WITH CAUTION - modifies files!"
+        return "Create or overwrite a file, or append when mode is append. Creates parent directories."
     
     @property
     def parameters(self) -> Dict[str, Any]:
