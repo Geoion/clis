@@ -22,9 +22,9 @@ class EditFileTool(Tool):
     @property
     def description(self) -> str:
         return (
-            "Edit file content using diff mode. Replaces old_content with new_content. "
-            "The old_content must be unique in the file to ensure precise editing. "
-            "This is more efficient than rewriting the entire file."
+            "Replace one exact old_content span with new_content. "
+            "The span must match once, including whitespace. "
+            "To insert or delete lines, include the surrounding lines in old_content."
         )
     
     @property
@@ -109,12 +109,24 @@ class EditFileTool(Tool):
                     error=f"File is not a text file or uses unsupported encoding: {path}"
                 )
             
-            # Check if old_content exists
-            if old_content not in original_content:
+            if old_content == "":
                 return ToolResult(
                     success=False,
                     output="",
-                    error=f"Old content not found in {path}. Make sure the content matches exactly (including whitespace)."
+                    error="old_content is empty. Include the exact lines to replace.",
+                )
+
+            # Check if old_content exists
+            if old_content not in original_content:
+                hint = _locate_hint(original_content, old_content)
+                return ToolResult(
+                    success=False,
+                    output="",
+                    error=(
+                        f"Old content not found in {path}. "
+                        "It must match exactly, including whitespace."
+                        + hint
+                    ),
                 )
             
             # Check uniqueness
@@ -137,12 +149,7 @@ class EditFileTool(Tool):
                     metadata={"changed": False, "dry_run": dry_run}
                 )
             
-            # Generate enhanced diff (Cursor-style)
-            diff_output = self._generate_enhanced_diff(
-                original_content, 
-                new_file_content, 
-                path
-            )
+            diff_output = _compact_diff(original_content, new_file_content, path)
             
             # Count changes
             lines_added = new_file_content.count('\n') - original_content.count('\n')
@@ -157,7 +164,7 @@ class EditFileTool(Tool):
             # Build output message
             if dry_run:
                 output = f"DRY RUN - Preview of changes to: {path}\n\n"
-                output += f"Warning: File will NOT be modified (dry_run=true)\n\n"
+                output += "Warning: File will NOT be modified (dry_run=true)\n\n"
             else:
                 # Write new content (only if not dry run)
                 with open(path_obj, 'w', encoding='utf-8') as f:
@@ -194,59 +201,33 @@ class EditFileTool(Tool):
                 error=f"Error editing file: {str(e)}"
             )
     
-    def _generate_enhanced_diff(self, original: str, modified: str, filepath: str) -> str:
-        """
-        Generate enhanced diff output similar to Cursor's style.
-        
-        Args:
-            original: Original file content
-            modified: Modified file content
-            filepath: File path for display
-            
-        Returns:
-            Formatted diff string
-        """
-        original_lines = original.splitlines(keepends=True)
-        modified_lines = modified.splitlines(keepends=True)
-        
-        # Generate unified diff
-        diff_lines = list(difflib.unified_diff(
-            original_lines,
-            modified_lines,
-            fromfile=f"a/{filepath}",
-            tofile=f"b/{filepath}",
-            lineterm=''
-        ))
-        
-        if not diff_lines:
-            return "No line-based differences found"
-        
-        # Enhanced formatting with colors (using ANSI codes)
-        output = []
-        output.append("=" * 70)
-        
-        for line in diff_lines:
-            line = line.rstrip('\n')
-            
-            if line.startswith('---') or line.startswith('+++'):
-                # File headers
-                output.append(f"{line}")
-            elif line.startswith('@@'):
-                # Hunk header
-                output.append(f"\n{line}")
-                output.append("-" * 70)
-            elif line.startswith('-') and not line.startswith('---'):
-                # Removed line (red)
-                output.append(f"- {line[1:]}")
-            elif line.startswith('+') and not line.startswith('+++'):
-                # Added line (green)
-                output.append(f"+ {line[1:]}")
-            elif line.startswith(' '):
-                # Context line
-                output.append(f"  {line[1:]}")
-            else:
-                output.append(line)
-        
-        output.append("=" * 70)
-        
-        return '\n'.join(output)
+def _locate_hint(original: str, old_content: str) -> str:
+    """Point at a nearby line when the span missed because of whitespace."""
+    tokens = [part for part in old_content.split() if len(part) >= 4]
+    if not tokens:
+        return ""
+    token = tokens[0]
+    lines = [index for index, line in enumerate(original.splitlines(), 1) if token in line]
+    if not lines:
+        return ""
+    if len(lines) == 1:
+        return f" A line containing {token} is at line {lines[0]}."
+    shown = ", ".join(str(number) for number in lines[:3])
+    return f" Lines containing {token} include {shown}. Include more surrounding context."
+
+
+def _compact_diff(original: str, modified: str, filepath: str) -> str:
+    """Unified diff with two lines of context, capped so it does not refill the prompt."""
+    chunks = difflib.unified_diff(
+        original.splitlines(keepends=True),
+        modified.splitlines(keepends=True),
+        fromfile=f"a/{filepath}",
+        tofile=f"b/{filepath}",
+        n=2,
+    )
+    text = "".join(chunks).rstrip()
+    if not text:
+        return "No line-based differences found"
+    if len(text) > 2000:
+        return text[:2000].rstrip() + "\n... diff truncated"
+    return text
