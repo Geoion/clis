@@ -161,16 +161,14 @@ class ToolVectorSearch:
         
         # Define keyword patterns and their boost values
         keyword_boosts = {
-            # Docker keywords
-            'docker': ['docker_ps', 'docker_logs', 'docker_inspect', 'docker_stats', 'docker_images', 'docker_rmi'],
-            'dockerfile': ['docker_ps', 'docker_logs', 'docker_inspect', 'docker_images'],
-            'container': ['docker_ps', 'docker_logs', 'docker_inspect', 'docker_stats'],
-            
-            # Git keywords
-            'git': ['git_status', 'git_diff', 'git_add', 'git_commit', 'git_push', 'git_pull', 'git_log', 'git_branch', 'git_checkout'],
-            'commit': ['git_commit', 'git_add', 'git_status', 'git_diff'],
-            'push': ['git_push', 'git_status'],
-            'branch': ['git_branch', 'git_checkout'],
+            # Git and Docker run through the shell. The procedure lives in built-in skills.
+            'docker': ['execute_command'],
+            'dockerfile': ['execute_command'],
+            'container': ['execute_command'],
+            'git': ['execute_command'],
+            'commit': ['execute_command'],
+            'push': ['execute_command'],
+            'branch': ['execute_command'],
             
             # Search keywords
             'search': ['grep', 'search_files', 'codebase_search', 'find_definition', 'find_references'],
@@ -290,25 +288,6 @@ class ToolVectorSearch:
             'delete_file': 'removing files, cleaning up',
             'insert_code': 'adding code to files, inserting functions',
             'delete_lines': 'removing lines from files',
-            
-            # Git tools
-            'git_status': 'checking repository status, seeing changes',
-            'git_diff': 'viewing changes, comparing versions',
-            'git_add': 'staging files, preparing commit',
-            'git_commit': 'creating commits, saving changes',
-            'git_push': 'pushing to remote, uploading changes',
-            'git_pull': 'pulling from remote, updating local',
-            'git_log': 'viewing commit history, checking past changes',
-            'git_branch': 'managing branches, listing branches',
-            'git_checkout': 'switching branches, checking out files',
-            
-            # Docker tools
-            'docker_ps': 'listing containers, checking running containers',
-            'docker_logs': 'viewing container logs, debugging containers',
-            'docker_inspect': 'examining container details, checking configuration',
-            'docker_stats': 'monitoring container resources, checking performance',
-            'docker_images': 'listing images, checking available images',
-            'docker_rmi': 'removing images, cleaning up',
             
             # System tools
             'execute_command': 'running shell commands, executing scripts, system operations',
