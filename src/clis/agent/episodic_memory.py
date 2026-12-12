@@ -257,20 +257,13 @@ Starting task execution...
         if not include_log:
             # Remove execution log section (save tokens)
             content = re.sub(r'## 📝 Execution Log.*', '', content, flags=re.DOTALL)
-        
-        return f"""
-╭──────────────────────────────────────────────────────────────╮
-│              📖 Task Memory (TASK MEMORY / MEMORY BANK)      │
-╰──────────────────────────────────────────────────────────────╯
 
-{content}
-
-⚠️  Important Reminders:
-   • Check the ✅ Task Breakdown above to see which steps are completed
-   • Review 🔍 Key Findings - collected information is here
-   • Refer to 🎯 Next Actions suggestions
-   • If task is complete, call {{"type": "done", "summary": "..."}}
-"""
+        body = content.strip()
+        return (
+            "Task memory from earlier in this session:\n\n"
+            f"{body}\n\n"
+            "When the task is finished, reply with a short summary and do not call a tool."
+        )
     
     def get_file_path(self) -> Path:
         """Get task file path."""
