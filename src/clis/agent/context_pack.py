@@ -74,6 +74,23 @@ def estimate_messages(messages: Sequence[ChatMessage]) -> int:
     return total
 
 
+def keep_latest_reasoning(messages: List[ChatMessage]) -> None:
+    """Drop thinking on every assistant message except the newest one.
+
+    The session store still keeps the full trace. This only trims the
+    outbound prompt so older thoughts are not prefilled again.
+    """
+    latest = None
+    for message in messages:
+        if message.role == "assistant":
+            latest = message
+    if latest is None:
+        return
+    for message in messages:
+        if message.role == "assistant" and message is not latest:
+            message.reasoning = ""
+
+
 def titled_tool_block(
     tool_name: str,
     content: str,
