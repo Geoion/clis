@@ -102,6 +102,8 @@ Goal: `clis` launches Textual TUI; remove `run` / `chat`; scripts use `-p/--prin
 - [x] Per-step thinking, latest reasoning only, `execute_command` in the core set, in-turn readonly repeat hint, Ollama think level and presence_penalty
 - [x] Agent prompt is the six primitives only; duplicate git/search/edit schemas stay out, and edit results are a short diff
 - [x] Core prompt is the six primitives. Git and Docker are built-in skills and run through execute_command
+- [x] Tool loop cap is 32. A failed stop gets two reminders, and the third identical tool batch is blocked
+- [x] Qwen4 request path: stable system prefix, min_p 0, high-step 16384, cut-off tool calls are not executed
 - [x] Working memory stays across turns
 - [x] `/model`, `/runtime`, `/context` persist LLM config (arrow palette still open)
 - [ ] Richer command palette (arrows to select)
