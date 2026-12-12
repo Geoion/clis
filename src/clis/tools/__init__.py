@@ -13,8 +13,6 @@ from clis.tools.builtin import (
     ListFilesTool,
     ReadFileTool,
     ExecuteCommandTool,
-    GitStatusTool,
-    DockerPsTool,
 )
 
 # Filesystem tools
@@ -44,27 +42,6 @@ from clis.tools.filesystem.file_chunker import (
     get_model_preset,
 )
 
-# Git tools
-from clis.tools.git import (
-    GitAddTool,
-    GitBranchTool,
-    GitCheckoutTool,
-    GitCommitTool,
-    GitDiffTool,
-    GitLogTool,
-    GitPullTool,
-    GitPushTool,
-)
-
-# Docker tools
-from clis.tools.docker import (
-    DockerLogsTool,
-    DockerInspectTool,
-    DockerStatsTool,
-    DockerImagesTool,
-    DockerRmiTool,
-)
-
 # System tools
 from clis.tools.system import (
     SystemInfoTool,
@@ -92,8 +69,6 @@ __all__ = [
     "ListFilesTool",
     "ReadFileTool",
     "ExecuteCommandTool",
-    "GitStatusTool",
-    "DockerPsTool",
     # Filesystem
     "DeleteFileTool",
     "EditFileTool",
@@ -115,21 +90,6 @@ __all__ = [
     "FileChunk",
     "MODEL_PRESETS",
     "get_model_preset",
-    # Git
-    "GitAddTool",
-    "GitBranchTool",
-    "GitCheckoutTool",
-    "GitCommitTool",
-    "GitDiffTool",
-    "GitLogTool",
-    "GitPullTool",
-    "GitPushTool",
-    # Docker
-    "DockerLogsTool",
-    "DockerInspectTool",
-    "DockerStatsTool",
-    "DockerImagesTool",
-    "DockerRmiTool",
     # System
     "SystemInfoTool",
     "CheckCommandTool",
