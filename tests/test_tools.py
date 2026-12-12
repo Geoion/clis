@@ -97,6 +97,74 @@ class TestEditFileTool:
         finally:
             os.unlink(temp_path)
 
+    def test_edit_file_rejects_empty_and_missing(self):
+        """Empty spans and missing paths fail before any write."""
+        tool = EditFileTool()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            target = Path(tmpdir) / "note.txt"
+            target.write_text("alpha\n")
+            empty = tool.execute(path=str(target), old_content="", new_content="x")
+            assert not empty.success
+            assert "empty" in empty.error
+            assert target.read_text() == "alpha\n"
+
+            missing = tool.execute(
+                path=str(Path(tmpdir) / "missing.txt"),
+                old_content="alpha\n",
+                new_content="beta\n",
+            )
+            assert not missing.success
+            assert "does not exist" in missing.error
+
+            directory = tool.execute(path=tmpdir, old_content="alpha\n", new_content="beta\n")
+            assert not directory.success
+            assert "not a file" in directory.error
+
+    def test_edit_file_multiline_and_compact_diff(self):
+        """A unique multiline span is replaced, and the result stays a short diff."""
+        tool = EditFileTool()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            target = Path(tmpdir) / "sample.txt"
+            target.write_text("alpha\nbeta\ngamma\n")
+            result = tool.execute(
+                path=str(target),
+                old_content="beta\ngamma\n",
+                new_content="BETA\n",
+            )
+            assert result.success
+            assert target.read_text() == "alpha\nBETA\n"
+            assert "edited successfully" in result.output
+            assert "=" * 70 not in result.output
+            assert "@@" in result.output
+            assert len(result.output) < 2000
+
+    def test_edit_file_near_miss_points_at_the_line(self):
+        """A whitespace miss names the line that contains the same token."""
+        tool = EditFileTool()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            target = Path(tmpdir) / "sample.txt"
+            target.write_text("alpha = 1\n")
+            result = tool.execute(
+                path=str(target),
+                old_content="alpha =  1\n",
+                new_content="alpha = 2\n",
+            )
+            assert not result.success
+            assert "not found" in result.error
+            assert "line 1" in result.error
+            assert target.read_text() == "alpha = 1\n"
+
+    def test_edit_file_identical_span_does_not_write(self):
+        """Replacing a span with itself leaves the file untouched."""
+        tool = EditFileTool()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            target = Path(tmpdir) / "sample.txt"
+            target.write_text("same\n")
+            result = tool.execute(path=str(target), old_content="same\n", new_content="same\n")
+            assert result.success
+            assert "No changes" in result.output
+            assert target.read_text() == "same\n"
+
 
 class TestInsertCodeTool:
     """Tests for insert_code tool."""
@@ -253,6 +321,32 @@ class TestGrepTool:
             assert result.success
             # Should find both functions
             assert "func1" in result.output or "func2" in result.output
+
+    def test_grep_no_match_file_pattern_and_cap(self):
+        """No-match, extension filter, result cap, and a bad regex stay explicit."""
+        tool = GrepTool()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            (root / "keep.py").write_text("needle\nneedle\nneedle\n")
+            (root / "skip.txt").write_text("needle\n")
+
+            missed = tool.execute(pattern="absent", path=tmpdir)
+            assert missed.success
+            assert "No matches" in missed.output
+
+            filtered = tool.execute(pattern="needle", path=tmpdir, file_pattern="*.py")
+            assert filtered.success
+            assert "keep.py" in filtered.output
+            assert "skip.txt" not in filtered.output
+
+            capped = tool.execute(pattern="needle", path=str(root / "keep.py"), max_results=1)
+            assert capped.success
+            assert capped.output.count("→") == 1
+            assert "limited to 1" in capped.output
+
+            broken = tool.execute(pattern="(", path=tmpdir, regex=True)
+            assert not broken.success
+            assert "Invalid regex" in broken.error
 
 
 class TestSearchReplaceTool:
