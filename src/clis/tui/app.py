@@ -515,6 +515,9 @@ class ClisApp(App):
 
     def _apply_event(self, event: AgentEvent) -> None:
         messages = self.query_one("#messages", MessageList)
+        if event.meta.get("stream") == "seal":
+            messages.seal_stream()
+            return
         if event.type == "stats":
             self._token_rate = event.content
             self._refresh_prompt_tags()
@@ -522,11 +525,18 @@ class ClisApp(App):
         if event.type == "thinking":
             if event.meta.get("prompt_tokens") or self._thinking_hidden():
                 return
+            if event.meta.get("stream") == "delta":
+                messages.append_stream("thinking", event.content)
+                return
             text = (event.content or "").strip()
             if text:
                 messages.add_message("thinking", text)
             return
+        if event.type == "text" and event.meta.get("stream") == "delta":
+            messages.append_stream("assistant", event.content)
+            return
         if event.type == "tool_start":
+            messages.seal_stream()
             params = event.meta.get("params")
             messages.begin_tool(
                 str(event.meta.get("tool") or "tool"),
@@ -535,7 +545,7 @@ class ClisApp(App):
         elif event.type == "tool_result":
             messages.finish_tool(event.content, bool(event.meta.get("success", True)))
         elif event.type == "done":
-            messages.add_message("assistant", event.content)
+            messages.finish_stream("assistant", event.content)
         elif event.type == "error":
             messages.add_message("error", event.content)
         elif event.type == "cancelled":
