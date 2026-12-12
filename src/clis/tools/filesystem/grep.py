@@ -22,9 +22,8 @@ class GrepTool(Tool):
     @property
     def description(self) -> str:
         return (
-            "Search for patterns in files. Supports both literal and regex patterns. "
-            "Can search recursively in directories and filter by file patterns. "
-            "Returns file paths, line numbers, and matching content."
+            "Search files for a literal string, or a regex when regex is true. "
+            "Use file_pattern such as *.py to limit the search."
         )
     
     @property
