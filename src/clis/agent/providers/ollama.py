@@ -2,13 +2,19 @@
 Ollama LLM provider implementation.
 """
 
-from typing import Any, Dict, Generator, List, Optional
+import json
+from typing import Any, Callable, Dict, Generator, List, Optional, Union
 
 import requests
 
 from clis.agent.providers.base import LLMProvider
 from clis.agent.providers.chat_types import ChatMessage, ChatResult
-from clis.agent.providers.payloads import ollama_chat_payload, parse_ollama_chat
+from clis.agent.providers.payloads import (
+    ChatPiece,
+    StreamAssembler,
+    ollama_chat_payload,
+    parse_ollama_chat,
+)
 from clis.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -27,7 +33,8 @@ class OllamaProvider(LLMProvider):
         num_ctx: Optional[int] = None,
         top_p: Optional[float] = None,
         top_k: Optional[int] = None,
-        think: Optional[bool] = None,
+        presence_penalty: Optional[float] = None,
+        think: Optional[Union[bool, str]] = None,
         keep_alive: str = "30m",
     ):
         """
@@ -44,6 +51,7 @@ class OllamaProvider(LLMProvider):
         self.num_ctx = num_ctx
         self.top_p = top_p
         self.top_k = top_k
+        self.presence_penalty = presence_penalty
         self.think = think
         self.keep_alive = keep_alive
         self.last_prompt_tokens = 0
@@ -96,7 +104,7 @@ class OllamaProvider(LLMProvider):
         num_ctx: Optional[int] = None,
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
-        think: Optional[bool] = None,
+        think: Optional[Union[bool, str]] = None,
     ) -> ChatResult:
         """
         Call Ollama ``/api/chat``.
@@ -115,6 +123,7 @@ class OllamaProvider(LLMProvider):
             temperature=temp,
             top_p=self.top_p,
             top_k=self.top_k,
+            presence_penalty=self.presence_penalty,
             num_predict=predict,
             num_ctx=ctx,
             think=thinking,
@@ -156,6 +165,70 @@ class OllamaProvider(LLMProvider):
             )
         return result
 
+    def chat_stream(
+        self,
+        messages: List[ChatMessage],
+        tools: Optional[List[Dict[str, Any]]] = None,
+        num_ctx: Optional[int] = None,
+        temperature: Optional[float] = None,
+        max_tokens: Optional[int] = None,
+        think: Optional[Union[bool, str]] = None,
+        stop: Optional[Callable[[], bool]] = None,
+    ) -> Generator[ChatPiece, None, None]:
+        """Stream ``/api/chat``. The last piece carries the assembled result."""
+        ctx = num_ctx if num_ctx is not None else self.num_ctx
+        temp = temperature if temperature is not None else self.temperature
+        predict = max_tokens if max_tokens is not None else self.max_tokens
+        thinking = self.think if think is None else think
+        payload = ollama_chat_payload(
+            self.model,
+            messages,
+            tools=tools,
+            temperature=temp,
+            top_p=self.top_p,
+            top_k=self.top_k,
+            presence_penalty=self.presence_penalty,
+            num_predict=predict,
+            num_ctx=ctx,
+            think=thinking,
+            keep_alive=self.keep_alive,
+        )
+        payload["stream"] = True
+        assembler = StreamAssembler()
+        try:
+            with requests.post(
+                f"{self.base_url.rstrip('/')}/api/chat",
+                json=payload,
+                timeout=self.timeout,
+                stream=True,
+            ) as response:
+                response.raise_for_status()
+                for line in response.iter_lines(decode_unicode=True):
+                    if stop and stop():
+                        break
+                    if not line:
+                        continue
+                    try:
+                        piece = assembler.add_ollama(json.loads(line))
+                    except json.JSONDecodeError:
+                        logger.warning("Skipping a malformed Ollama stream line")
+                        continue
+                    if piece.content or piece.reasoning:
+                        yield piece
+        except requests.exceptions.ConnectionError as exc:
+            raise RuntimeError(
+                "Cannot connect to Ollama. Please ensure Ollama is running.\n"
+                "Install: https://ollama.ai/download\n"
+                f"Then run: ollama pull {self.model}"
+            ) from exc
+        tail = assembler.flush_pending()
+        if tail.content or tail.reasoning:
+            yield tail
+        result = assembler.finish_ollama()
+        self.last_prompt_tokens = result.prompt_tokens
+        self.last_eval_duration_ms = result.eval_duration_ms
+        yield ChatPiece(result=result)
+
     def generate_stream(
         self,
         prompt: str,
@@ -185,6 +258,7 @@ class OllamaProvider(LLMProvider):
             temperature=temperature if temperature is not None else self.temperature,
             top_p=self.top_p,
             top_k=self.top_k,
+            presence_penalty=self.presence_penalty,
             num_predict=max_tokens if max_tokens is not None else self.max_tokens,
             num_ctx=self.num_ctx,
             think=self.think,
