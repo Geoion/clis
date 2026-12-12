@@ -110,6 +110,29 @@ def thinking_level_label(effort: str) -> str:
     return "off" if effort == "none" else effort
 
 
+def step_reasoning_effort(configured: str, step_index: int) -> str:
+    """Effort for one model call in a turn.
+
+    The first call keeps the configured level so the model can plan.
+    Later tool steps drop to low. ``none`` stays off for the whole turn.
+    """
+    effort = configured or "high"
+    if effort not in ("none", "low", "medium", "high"):
+        effort = "high"
+    if effort == "none" or step_index <= 0:
+        return effort
+    return "low"
+
+
+def ollama_think_value(effort: str) -> Any:
+    """Ollama ``think`` field. Levels are strings; off is false."""
+    if effort == "none":
+        return False
+    if effort in ("low", "medium", "high"):
+        return effort
+    return True
+
+
 def save_thinking_level(config_manager: Any, level: str) -> str:
     """Write the thinking switch into llm.yaml. Returns off, low, medium, or high."""
     config = config_manager.load_llm_config()
