@@ -58,6 +58,7 @@ def ollama_chat_payload(
     top_p: Optional[float] = None,
     top_k: Optional[int] = None,
     presence_penalty: Optional[float] = None,
+    min_p: float = 0.0,
     num_predict: int = 8192,
     num_ctx: Optional[int] = None,
     think: Optional[Any] = None,
@@ -66,11 +67,13 @@ def ollama_chat_payload(
     """Build an Ollama ``/api/chat`` body. ``num_ctx`` is omitted when unset.
 
     ``think`` is false, or a level string such as ``low``. ``presence_penalty``
-    is sent even when it is zero so the sampling card is complete.
+    is sent even when it is zero so the sampling card is complete. ``min_p``
+    is always sent, including zero, so a server default cannot trim thinking.
     """
     options: Dict[str, Any] = {
         "temperature": temperature,
         "num_predict": num_predict,
+        "min_p": min_p,
     }
     if top_p is not None:
         options["top_p"] = top_p
@@ -131,6 +134,7 @@ def openai_chat_payload(
     top_p: Optional[float] = None,
     top_k: Optional[int] = None,
     presence_penalty: Optional[float] = None,
+    min_p: float = 0.0,
     max_tokens: int = 8192,
     reasoning_effort: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -140,6 +144,7 @@ def openai_chat_payload(
         "messages": openai_messages(messages),
         "temperature": temperature,
         "max_tokens": max_tokens,
+        "min_p": min_p,
         "stream": False,
     }
     if top_p is not None:
@@ -178,6 +183,7 @@ def parse_ollama_chat(data: Dict[str, Any]) -> ChatResult:
         prompt_tokens=prompt_n,
         completion_tokens=completion_n,
         eval_duration_ms=duration_ns // 1_000_000,
+        truncated=data.get("done_reason") == "length",
         raw=data,
     )
     if prompt_n >= 1 and prompt_ns > 0:
@@ -209,12 +215,14 @@ def parse_openai_chat(data: Dict[str, Any]) -> ChatResult:
             )
         )
     usage = data.get("usage") or {}
+    finish_reason = (choices[0] or {}).get("finish_reason")
     result = ChatResult(
         content=message.get("content") or "",
         reasoning=reasoning,
         tool_calls=calls,
         prompt_tokens=int(usage.get("prompt_tokens") or 0),
         completion_tokens=int(usage.get("completion_tokens") or 0),
+        truncated=finish_reason == "length",
         raw=data,
     )
     timings = data.get("timings") if isinstance(data.get("timings"), dict) else {}
@@ -327,6 +335,7 @@ class StreamAssembler:
     _usage: Dict[str, Any] = field(default_factory=dict)
     _timings: Dict[str, Any] = field(default_factory=dict)
     _ollama_done: Dict[str, Any] = field(default_factory=dict)
+    _finish_reason: str = ""
     _content_raw: str = ""
     _reasoning_raw: str = ""
     _content_cumulative: bool = False
@@ -368,6 +377,10 @@ class StreamAssembler:
         if not isinstance(reasoning, str):
             reasoning = ""
         piece = self._visible(reasoning, content)
+        if choices:
+            reason = (choices[0] or {}).get("finish_reason")
+            if reason:
+                self._finish_reason = str(reason)
         raw_calls = delta.get("tool_calls") or []
         if raw_calls:
             piece.seal = True
@@ -436,11 +449,12 @@ class StreamAssembler:
         data = {
             "choices": [
                 {
+                    "finish_reason": self._finish_reason or None,
                     "message": {
                         "content": "".join(self.content_parts),
                         "reasoning_content": "".join(self.reasoning_parts),
                         "tool_calls": calls,
-                    }
+                    },
                 }
             ],
             "usage": self._usage,
