@@ -83,7 +83,6 @@ def get_all_tools():
     # Builtin tools
     from clis.tools.builtin import (
         ListFilesTool, ReadFileTool, ExecuteCommandTool,
-        GitStatusTool, DockerPsTool
     )
     
     # Filesystem tools
@@ -112,31 +111,13 @@ def get_all_tools():
     from clis.tools.system.list_terminals import ListTerminalsTool
     from clis.tools.system.read_terminal_output import ReadTerminalOutputTool
     
-    # Git tools
-    from clis.tools.git.git_diff import GitDiffTool
-    from clis.tools.git.git_log import GitLogTool
-    from clis.tools.git.git_add import GitAddTool
-    from clis.tools.git.git_commit import GitCommitTool
-    from clis.tools.git.git_push import GitPushTool
-    from clis.tools.git.git_pull import GitPullTool
-    from clis.tools.git.git_branch import GitBranchTool
-    from clis.tools.git.git_checkout import GitCheckoutTool
-    
-    # Docker tools
-    from clis.tools.docker.docker_inspect import DockerInspectTool
-    from clis.tools.docker.docker_logs import DockerLogsTool
-    from clis.tools.docker.docker_stats import DockerStatsTool
-    from clis.tools.docker.docker_images import DockerImagesTool
-    from clis.tools.docker.docker_rmi import DockerRmiTool
-    
     # Network tools
     from clis.tools.network.http_request import HttpRequestTool
     from clis.tools.network.check_port import CheckPortTool
     
     return [
-        # Builtin (5 tools)
+        # Builtin
         ListFilesTool(), ReadFileTool(), ExecuteCommandTool(),
-        GitStatusTool(), DockerPsTool(),
         
         # Filesystem (17 tools)
         WriteFileTool(), EditFileTool(), DeleteFileTool(),
@@ -149,14 +130,6 @@ def get_all_tools():
         SystemInfoTool(), CheckCommandTool(), GetEnvTool(),
         ListProcessesTool(), StartServiceTool(),
         ListTerminalsTool(), ReadTerminalOutputTool(),
-        
-        # Git (8 tools)
-        GitDiffTool(), GitLogTool(), GitAddTool(), GitCommitTool(),
-        GitPushTool(), GitPullTool(), GitBranchTool(), GitCheckoutTool(),
-        
-        # Docker (5 tools)
-        DockerInspectTool(), DockerLogsTool(), DockerStatsTool(),
-        DockerImagesTool(), DockerRmiTool(),
         
         # Network (2 tools)
         HttpRequestTool(), CheckPortTool()
