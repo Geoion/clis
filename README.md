@@ -23,7 +23,7 @@
 - ✅ **Session resume** - `--resume` / `--continue` and `/resume` in the TUI
 - ✅ **Local runtimes** - `/runtime ollama|strata|unsloth`, `/context 256k`
 - ✅ **Native tool calls** - one short system prompt, tool results kept as titled blocks
-- ✅ **42 tools** - Editing, search, analysis, git, docker, system
+- ✅ **Tools** - Editing, search, and shell. Git and Docker are built-in skills
 - ✅ **Open Skills System** - Customizable domain knowledge
 - ✅ **Cross-platform** - Windows/macOS/Linux (Warp / Starship / Oh My Posh compatible)
 
@@ -230,22 +230,8 @@ clis doctor
 **Others** (3):
 - Various utility tools
 
-### Git (8) - Complete Workflow
-- `git_status` - Repository status
-- `git_add` - Stage files
-- `git_commit` - Commit changes
-- `git_push` - 🆕 Push to remote (with upstream support)
-- `git_pull` - 🆕 Pull from remote (with rebase support)
-- `git_branch` - 🆕 Branch management (list/create/delete/rename)
-- `git_checkout` - 🆕 Switch branches or restore files
-- `git_diff` - View changes
-- `git_log` - Commit history
-
-### Docker (4)
-- `docker_ps` - List containers
-- `docker_logs` - Container logs
-- `docker_inspect` - Container details
-- `docker_stats` - Resource usage
+### Git and Docker
+Built-in skills in `skills/git.md` and `skills/docker.md`. When a request mentions git or docker, the agent follows that skill and runs the commands with `execute_command`.
 
 ### System (5)
 - `system_info` - OS, CPU, memory
@@ -259,8 +245,7 @@ clis doctor
 - `check_port` - Port availability
 
 ### General (2)
-- `execute_command` - Execute shell commands
-- `git_status` - Quick git status (built-in)
+- `execute_command` - Execute shell commands, including git and docker
 
 ---
 
