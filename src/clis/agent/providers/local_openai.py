@@ -6,7 +6,8 @@ window from ``/health`` or ``/v1/models`` and never sends ``num_ctx``.
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+import json
+from typing import Any, Callable, Dict, Generator, List, Optional
 from urllib.parse import urlparse, urlunparse
 
 import requests
@@ -14,6 +15,8 @@ import requests
 from clis.agent.providers.base import LLMProvider
 from clis.agent.providers.chat_types import ChatMessage, ChatResult
 from clis.agent.providers.payloads import (
+    ChatPiece,
+    StreamAssembler,
     openai_chat_payload,
     parse_openai_chat,
     read_model_context,
@@ -162,6 +165,73 @@ class LocalOpenAIProvider(LLMProvider):
             )
         return result
 
+    def chat_stream(
+        self,
+        messages: List[ChatMessage],
+        tools: Optional[List[Dict[str, Any]]] = None,
+        temperature: Optional[float] = None,
+        max_tokens: Optional[int] = None,
+        reasoning_effort: Optional[str] = None,
+        stop: Optional[Callable[[], bool]] = None,
+    ) -> Generator[ChatPiece, None, None]:
+        """Stream ``/v1/chat/completions``. The last piece carries the assembled result."""
+        if self.kind == "unsloth" and not self.api_key:
+            raise RuntimeError(
+                "Unsloth requires an API key (sk-unsloth-...). "
+                "Set it with clis config set llm.api.key <key>."
+            )
+        effort = reasoning_effort if reasoning_effort is not None else self.reasoning_effort
+        payload = openai_chat_payload(
+            self.model or self.kind,
+            messages,
+            tools=tools,
+            temperature=temperature if temperature is not None else self.temperature,
+            top_p=self.top_p,
+            top_k=self.top_k,
+            presence_penalty=self.presence_penalty,
+            max_tokens=max_tokens if max_tokens is not None else self.max_tokens,
+            reasoning_effort=effort,
+        )
+        payload["stream"] = True
+        payload["stream_options"] = {"include_usage": True}
+        url = f"{(self.base_url or '').rstrip('/')}/chat/completions"
+        assembler = StreamAssembler()
+        try:
+            with requests.post(
+                url,
+                json=payload,
+                headers=self._headers(),
+                timeout=self.timeout,
+                stream=True,
+            ) as response:
+                response.raise_for_status()
+                for line in response.iter_lines(decode_unicode=True):
+                    if stop and stop():
+                        break
+                    data = _sse_data(line)
+                    if data is None:
+                        continue
+                    if data == "[DONE]":
+                        break
+                    try:
+                        piece = assembler.add_openai(json.loads(data))
+                    except json.JSONDecodeError:
+                        logger.warning("Skipping a malformed %s stream line", self.kind)
+                        continue
+                    if piece.content or piece.reasoning:
+                        yield piece
+        except requests.exceptions.ConnectionError as exc:
+            raise RuntimeError(
+                f"Cannot connect to {self.kind} at {self.base_url}. "
+                "Start the runtime and check the port."
+            ) from exc
+        tail = assembler.flush_pending()
+        if tail.content or tail.reasoning:
+            yield tail
+        result = assembler.finish_openai()
+        self.last_prompt_tokens = result.prompt_tokens
+        yield ChatPiece(result=result)
+
     def is_available(self) -> bool:
         return self.probe_window() is not None or self._models_ok()
 
@@ -175,6 +245,20 @@ class LocalOpenAIProvider(LLMProvider):
             return response.status_code == 200
         except requests.RequestException:
             return False
+
+
+def _sse_data(line: Any) -> Optional[str]:
+    """Return the payload of one server-sent line, or None when it should be skipped."""
+    if line is None:
+        return None
+    text = str(line).strip()
+    if not text or text.startswith(":"):
+        return None
+    if text.startswith("data:"):
+        text = text[5:].strip()
+    if not text:
+        return None
+    return text
 
 
 def redact_url(base_url: str) -> str:
