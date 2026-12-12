@@ -56,6 +56,11 @@ class WelcomeSplash(Static):
 class MessageList(VerticalScroll):
     """Scrollable transcript of user / assistant / tool / shell-card messages."""
 
+    def __init__(self, *children, **kwargs) -> None:
+        super().__init__(*children, **kwargs)
+        self._stream_role = ""
+        self._stream_row: Optional[TranscriptRow] = None
+
     DEFAULT_CSS = """
     MessageList {
         height: 1fr;
@@ -149,6 +154,60 @@ class MessageList(VerticalScroll):
             widget = Static(display, classes=css, markup=False)
         self.mount(widget)
         self.scroll_end(animate=False)
+
+    def append_stream(self, role: str, chunk: str) -> None:
+        """Add tokens to the open thinking or assistant row, starting one if needed."""
+        if not chunk:
+            return
+        if self._stream_row is not None and (
+            self._stream_role != role or not self._stream_row.is_mounted
+        ):
+            if self._stream_row.is_mounted:
+                self._stream_row.seal()
+            self._stream_row = None
+            self._stream_role = ""
+        if self._stream_row is None:
+            self._stream_role = role
+            self._stream_row = TranscriptRow(chunk, role=role, classes=f"msg-{role}", live=True)
+            self.mount(self._stream_row)
+        else:
+            self._stream_row.body += chunk
+            self._stream_row.refresh(layout=True)
+        self.scroll_end(animate=False)
+
+    def close_stream(self) -> None:
+        """Stop appending. The row that was written stays on screen."""
+        self._stream_role = ""
+        self._stream_row = None
+
+    def seal_stream(self) -> None:
+        """Finish the open row before a tool card or the next channel."""
+        row = self._stream_row
+        self.close_stream()
+        if row is not None and row.is_mounted:
+            row.seal()
+
+    def finish_stream(self, role: str, content: str) -> None:
+        """Settle the open row when it matches ``role``. Otherwise append the final text."""
+        row = self._stream_row if self._stream_role == role and self._stream_row is not None else None
+        thought = ""
+        if (
+            self._stream_role == "thinking"
+            and self._stream_row is not None
+            and self._stream_row.is_mounted
+        ):
+            thought = self._stream_row.body
+        if row is not None and row.is_mounted:
+            final = content or row.body
+            if final != row.body:
+                row.body = final
+            row.seal()
+            self.close_stream()
+            self.scroll_end(animate=False)
+            return
+        self.seal_stream()
+        if content and content.strip() != thought.strip():
+            self.add_message("assistant", content)
 
     def begin_tool(self, name: str, args: Optional[Dict[str, Any]] = None) -> ToolCard:
         """Open a pending tool card. finish_tool settles the oldest one."""
