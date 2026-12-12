@@ -208,6 +208,8 @@ class ClisApp(App):
         if self.session.messages:
             messages.clear_messages()
             for msg in self.session.messages:
+                if msg.meta.get("steer"):
+                    continue
                 role = msg.role if msg.role in ("user", "assistant", "tool", "system") else "system"
                 messages.add_message(role, msg.content, meta=msg.meta)
 
@@ -429,6 +431,8 @@ class ClisApp(App):
             )
             messages.clear_messages()
             for msg in self.session.messages:
+                if msg.meta.get("steer"):
+                    continue
                 role = msg.role if msg.role in ("user", "assistant", "tool", "system") else "system"
                 messages.add_message(role, msg.content, meta=msg.meta)
             messages.add_message("system", f"Resumed session {self.session.id}")
