@@ -16,14 +16,25 @@ from clis.agent.context_pack import (
     zero_call_compact,
 )
 from clis.agent.episodic_memory import EpisodicMemory
-from clis.agent.local_loop import TurnCallCache, _attach_skill_note, select_tools, tool_schema
-from clis.agent.providers.chat_types import ChatMessage
+from clis.agent.local_loop import (
+    MAX_ITERATIONS,
+    TurnCallCache,
+    TurnSteer,
+    _attach_skill_note,
+    _cutoff_steer,
+    _memory_note,
+    _system_prompt,
+    select_tools,
+    tool_schema,
+)
+from clis.agent.providers.chat_types import ChatMessage, ChatResult, ToolCall
 from clis.agent.providers.local_openai import _sse_data
 from clis.agent.providers.payloads import (
     StreamAssembler,
     format_token_rate,
     ollama_chat_payload,
     openai_chat_payload,
+    parse_ollama_chat,
     parse_openai_chat,
 )
 from clis.agent.runtime_ctl import (
@@ -47,6 +58,7 @@ from clis.config.profiles import (
     effective_sampling,
     ollama_think_value,
     save_thinking_level,
+    step_max_tokens,
     step_reasoning_effort,
 )
 from clis.session.models import Session
@@ -111,6 +123,9 @@ def test_sampling_profile_and_payloads():
     )
     assert quiet["think"] is False
     assert quiet["options"]["presence_penalty"] == 0.0
+    assert quiet["options"]["min_p"] == 0.0
+    assert "repeat_penalty" not in quiet["options"]
+    assert openai_chat_payload("qwen4", [ChatMessage(role="user", content="hi")])["min_p"] == 0.0
     assert ollama_think_value("none") is False
     assert ollama_think_value("high") == "high"
 
@@ -239,6 +254,72 @@ def test_stream_chunks_join_text_and_tool_calls():
     assert _sse_data('data: {"a": 1}') == '{"a": 1}'
     assert _sse_data("data: [DONE]") == "[DONE]"
     assert _sse_data(": keep-alive") is None
+
+
+def test_qwen4_prefix_budget_and_cutoff():
+    prompt = _system_prompt()
+    assert "Files read" not in prompt
+    assert "inspect and edit" in prompt.lower() or "Inspect" in prompt
+    memory = WorkingMemory()
+    assert _memory_note(memory) == ""
+    memory.add_file_read("a.py")
+    note = _memory_note(memory)
+    messages = [ChatMessage(role="user", content="fix a.py")]
+    _attach_skill_note(messages, "fix a.py", note)
+    _attach_skill_note(messages, "fix a.py", note)
+    assert messages[0].content.count("Files read: a.py") == 1
+    assert "Files read" not in prompt
+
+    assert step_max_tokens("high", 0) == 16384
+    assert step_max_tokens("medium", 0) == 16384
+    assert step_max_tokens("high", 1) == 8192
+    assert step_max_tokens("none", 0) == 8192
+
+    length = parse_ollama_chat(
+        {
+            "done_reason": "length",
+            "message": {
+                "tool_calls": [{"function": {"name": "edit_file", "arguments": {"path": "a.py"}}}]
+            },
+        }
+    )
+    assert length.truncated
+    assert _cutoff_steer(length) is not None
+    raw = ChatResult(
+        tool_calls=[ToolCall(id="1", name="edit_file", arguments={"_raw": "{\"path\":"})]
+    )
+    assert _cutoff_steer(raw) is not None
+    assert _cutoff_steer(ChatResult(content="done")) is None
+
+    streamed = StreamAssembler()
+    streamed.add_openai({"choices": [{"delta": {"content": "x"}, "finish_reason": "length"}]})
+    assert streamed.finish_openai().truncated
+
+
+def test_turn_steer_reminds_after_failure_and_blocks_repeats():
+    steer = TurnSteer()
+    call = [("read_file", {"path": "a.py"})]
+    assert steer.before_batch(call) is None
+    steer.after_batch(call, failed=False)
+    assert steer.before_batch(call) is None
+    steer.after_batch(call, failed=False)
+    blocked = steer.before_batch(call)
+    assert blocked is not None
+    assert "repeated" in blocked[0].lower()
+    assert steer.stop_steer() is None
+    assert steer.settle(0) is None
+    assert steer.settle(MAX_ITERATIONS - 2) is not None
+    assert MAX_ITERATIONS > 12
+
+    failed = TurnSteer()
+    failed.after_batch([("edit_file", {"path": "a.py"})], failed=True)
+    first = failed.stop_steer()
+    second = failed.stop_steer()
+    assert first is not None and "failed" in first[0].lower()
+    assert second is None
+    failed.after_batch([("edit_file", {"path": "a.py"})], failed=True)
+    assert failed.stop_steer() is not None
+    assert failed.stop_steer() is None
 
 
 def test_thinking_streams_through_snapshots_tags_and_tool_calls():
