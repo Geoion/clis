@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sys
 from typing import Optional
 
 import click
@@ -44,40 +43,40 @@ def run_print(
         auto_approve=True,
     )
 
+    streamed = False
     try:
-        if verbose:
-            for event in agent.run_turn(query):
-                if event.type == "stats" and event.content:
-                    click.echo(f"[stats] {event.content}", err=True)
-                elif (
-                    event.type == "thinking"
-                    and not event.meta.get("prompt_tokens")
-                    and not _thinking_hidden(config_manager)
-                ):
-                    text = (event.content or "").strip()
-                    if text:
-                        click.echo(f"[thinking]\n{text}\n", err=True)
-                elif event.type == "tool_start":
-                    click.echo(f"[tool] {event.content}", err=True)
-                elif event.type == "tool_result":
-                    preview = event.content[:200].replace("\n", " ")
-                    click.echo(f"[result] {preview}", err=True)
-                elif event.type == "done":
+        for event in agent.run_turn(query):
+            if event.type == "text" and event.meta.get("stream") == "delta":
+                click.echo(event.content, nl=False)
+                streamed = True
+                continue
+            if event.type == "done":
+                if streamed:
+                    click.echo()
+                elif event.content:
                     click.echo(event.content)
-                    return 0
-                elif event.type == "error":
-                    click.echo(event.content, err=True)
-                    return 1
-                elif event.type == "cancelled":
-                    click.echo(event.content, err=True)
-                    return 130
-            return 0
-
-        result = agent.run_turn_collect(query)
-        if result.startswith("Error:"):
-            click.echo(result, err=True)
-            return 1
-        click.echo(result)
+                return 0
+            if event.type == "error":
+                click.echo(event.content, err=True)
+                return 1
+            if event.type == "cancelled":
+                click.echo(event.content, err=True)
+                return 130
+            if not verbose:
+                continue
+            if event.type == "stats" and event.content:
+                click.echo(f"\n[stats] {event.content}", err=True)
+            elif (
+                event.type == "thinking"
+                and event.meta.get("stream") == "delta"
+                and not _thinking_hidden(config_manager)
+            ):
+                click.echo(event.content, nl=False, err=True)
+            elif event.type == "tool_start":
+                click.echo(f"\n[tool] {event.content}", err=True)
+            elif event.type == "tool_result":
+                preview = event.content[:200].replace("\n", " ")
+                click.echo(f"\n[result] {preview}", err=True)
         return 0
     except KeyboardInterrupt:
         agent.cancel()
