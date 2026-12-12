@@ -92,8 +92,18 @@ def render_tool_text(
     )
 
 
+def _open_fence(body: str) -> bool:
+    """True when a code fence has been opened and not closed."""
+    return body.count("```") % 2 == 1
+
+
 class TranscriptRow(Widget):
-    """Markdown prose for a user, assistant, or thinking block."""
+    """Markdown prose for a user, assistant, or thinking block.
+
+    While tokens are still arriving the row is plain text. Markdown is parsed
+    once, when the row is sealed, so a half-written fence cannot swallow the
+    trace or the answer.
+    """
 
     DEFAULT_CSS = """
     TranscriptRow {
@@ -104,13 +114,24 @@ class TranscriptRow(Widget):
     }
     """
 
-    def __init__(self, body: str, *, role: str, **kwargs) -> None:
+    def __init__(self, body: str, *, role: str, live: bool = False, **kwargs) -> None:
         super().__init__(**kwargs)
         self.body = body
         self.role = role
+        self.live = live
 
-    def render(self) -> Markdown:
-        style = Style(italic=True, dim=True) if self.role == "thinking" else Style()
+    def seal(self) -> None:
+        """Stop the live plain-text render and parse markdown once."""
+        if not self.live:
+            return
+        self.live = False
+        self.refresh(layout=True)
+
+    def render(self) -> RenderableType:
+        thinking = self.role == "thinking"
+        style = Style(italic=True, dim=True) if thinking else Style()
+        if self.live or _open_fence(self.body or ""):
+            return Text(self.body or "", style=style)
         return Markdown(self.body or "", style=style)
 
 
