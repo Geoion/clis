@@ -39,4 +39,5 @@ class ChatResult:
     eval_duration_ms: int = 0
     prefill_per_second: Optional[float] = None
     decode_per_second: Optional[float] = None
+    truncated: bool = False
     raw: Optional[Dict[str, Any]] = None
