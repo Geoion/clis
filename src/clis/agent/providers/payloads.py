@@ -7,6 +7,7 @@ Strata and Unsloth speak OpenAI chat completions and do not take ``num_ctx``.
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 from clis.agent.providers.chat_types import ChatMessage, ChatResult, ToolCall
@@ -56,12 +57,17 @@ def ollama_chat_payload(
     temperature: float = 1.0,
     top_p: Optional[float] = None,
     top_k: Optional[int] = None,
+    presence_penalty: Optional[float] = None,
     num_predict: int = 8192,
     num_ctx: Optional[int] = None,
-    think: Optional[bool] = None,
+    think: Optional[Any] = None,
     keep_alive: str = "30m",
 ) -> Dict[str, Any]:
-    """Build an Ollama ``/api/chat`` body. ``num_ctx`` is omitted when unset."""
+    """Build an Ollama ``/api/chat`` body. ``num_ctx`` is omitted when unset.
+
+    ``think`` is false, or a level string such as ``low``. ``presence_penalty``
+    is sent even when it is zero so the sampling card is complete.
+    """
     options: Dict[str, Any] = {
         "temperature": temperature,
         "num_predict": num_predict,
@@ -70,6 +76,8 @@ def ollama_chat_payload(
         options["top_p"] = top_p
     if top_k is not None:
         options["top_k"] = top_k
+    if presence_penalty is not None:
+        options["presence_penalty"] = presence_penalty
     if num_ctx is not None and num_ctx > 0:
         options["num_ctx"] = num_ctx
     body: Dict[str, Any] = {
@@ -220,6 +228,240 @@ def parse_openai_chat(data: Dict[str, Any]) -> ChatResult:
     if isinstance(predicted_ms, (int, float)) and predicted_ms > 0:
         result.eval_duration_ms = int(predicted_ms)
     return result
+
+
+_THINK_OPEN = "<think>"
+_THINK_CLOSE = "</think>"
+
+
+def _channel_delta(previous: str, incoming: str, cumulative: bool) -> tuple:
+    """Return ``(full, visible_delta, cumulative)``.
+
+    A longer string that starts with the text so far is a snapshot, not a new
+    token. Tool-call payloads are not passed through here.
+    """
+    if not incoming:
+        return previous, "", cumulative
+    if previous and len(incoming) > len(previous) and incoming.startswith(previous):
+        return incoming, incoming[len(previous) :], True
+    if previous and incoming == previous and (cumulative or len(previous) > 32):
+        return previous, "", cumulative
+    return previous + incoming, incoming, cumulative
+
+
+def _tag_hold(text: str) -> int:
+    """Length of a suffix that could still grow into a think tag."""
+    best = 0
+    for tag in (_THINK_OPEN, _THINK_CLOSE):
+        limit = min(len(tag) - 1, len(text))
+        for size in range(limit, 0, -1):
+            if text.endswith(tag[:size]):
+                best = max(best, size)
+                break
+    return best
+
+
+class ThinkSplitter:
+    """Pull ``<think>`` blocks out of a content stream, across chunk boundaries."""
+
+    def __init__(self) -> None:
+        self.inside = False
+        self.hold = ""
+
+    def feed(self, text: str) -> tuple:
+        """Return ``(reasoning_delta, content_delta)``."""
+        data = self.hold + (text or "")
+        self.hold = ""
+        reasoning: List[str] = []
+        content: List[str] = []
+        while data:
+            tag = _THINK_CLOSE if self.inside else _THINK_OPEN
+            at = data.find(tag)
+            if at >= 0:
+                head = data[:at]
+                (reasoning if self.inside else content).append(head)
+                data = data[at + len(tag) :]
+                self.inside = not self.inside
+                continue
+            hold = _tag_hold(data)
+            if hold:
+                self.hold = data[-hold:]
+                data = data[:-hold]
+            if data:
+                (reasoning if self.inside else content).append(data)
+            break
+        return "".join(reasoning), "".join(content)
+
+    def flush(self) -> tuple:
+        """Emit a tag fragment that was still waiting when the stream ended."""
+        if not self.hold:
+            return "", ""
+        text, self.hold = self.hold, ""
+        if self.inside:
+            return text, ""
+        return "", text
+
+
+@dataclass
+class ChatPiece:
+    """One streamed fragment. ``result`` is set only on the closing piece.
+
+    ``seal`` means a tool call started in this chunk. The visible text above
+    it should stop growing before argument fragments arrive.
+    """
+
+    content: str = ""
+    reasoning: str = ""
+    seal: bool = False
+    result: Optional[ChatResult] = None
+
+
+@dataclass
+class StreamAssembler:
+    """Join Ollama or OpenAI stream chunks into one chat result."""
+
+    content_parts: List[str] = field(default_factory=list)
+    reasoning_parts: List[str] = field(default_factory=list)
+    _ollama_calls: List[Any] = field(default_factory=list)
+    _openai_calls: Dict[int, Dict[str, str]] = field(default_factory=dict)
+    _usage: Dict[str, Any] = field(default_factory=dict)
+    _timings: Dict[str, Any] = field(default_factory=dict)
+    _ollama_done: Dict[str, Any] = field(default_factory=dict)
+    _content_raw: str = ""
+    _reasoning_raw: str = ""
+    _content_cumulative: bool = False
+    _reasoning_cumulative: bool = False
+    _think: ThinkSplitter = field(default_factory=ThinkSplitter)
+
+    def add_ollama(self, data: Dict[str, Any]) -> ChatPiece:
+        """Take one ``/api/chat`` stream object. Thinking and content are deltas or snapshots."""
+        message = data.get("message") or {}
+        content = message.get("content") or ""
+        reasoning = message.get("thinking") or message.get("reasoning") or ""
+        if not isinstance(content, str):
+            content = ""
+        if not isinstance(reasoning, str):
+            reasoning = ""
+        piece = self._visible(reasoning, content)
+        calls = message.get("tool_calls") or []
+        if calls:
+            self._ollama_calls = list(calls)
+            piece.seal = True
+        if data.get("done"):
+            self._ollama_done = data
+        return piece
+
+    def add_openai(self, data: Dict[str, Any]) -> ChatPiece:
+        """Take one chat-completions stream object. Tool arguments stay out of the text."""
+        choices = data.get("choices") or []
+        delta = (choices[0] or {}).get("delta") if choices else {}
+        delta = delta or {}
+        content = delta.get("content") or ""
+        reasoning = (
+            delta.get("reasoning_content")
+            or delta.get("reasoning")
+            or delta.get("thinking")
+            or ""
+        )
+        if not isinstance(content, str):
+            content = ""
+        if not isinstance(reasoning, str):
+            reasoning = ""
+        piece = self._visible(reasoning, content)
+        raw_calls = delta.get("tool_calls") or []
+        if raw_calls:
+            piece.seal = True
+        for raw in raw_calls:
+            if isinstance(raw, dict):
+                self._merge_openai_call(raw)
+        usage = data.get("usage")
+        if isinstance(usage, dict):
+            self._usage = usage
+        timings = data.get("timings")
+        if isinstance(timings, dict):
+            self._timings = timings
+        return piece
+
+    def flush_pending(self) -> ChatPiece:
+        """Release a think-tag fragment held back at the end of the stream."""
+        reasoning, content = self._think.flush()
+        return self._record(reasoning, content)
+
+    def _visible(self, reasoning: str, content: str) -> ChatPiece:
+        self._reasoning_raw, reason_delta, self._reasoning_cumulative = _channel_delta(
+            self._reasoning_raw, reasoning, self._reasoning_cumulative
+        )
+        self._content_raw, content_delta, self._content_cumulative = _channel_delta(
+            self._content_raw, content, self._content_cumulative
+        )
+        tag_reason, tag_content = self._think.feed(content_delta)
+        reason_delta = reason_delta.replace(_THINK_OPEN, "").replace(_THINK_CLOSE, "")
+        return self._record(reason_delta + tag_reason, tag_content)
+
+    def _record(self, reasoning: str, content: str) -> ChatPiece:
+        if reasoning:
+            self.reasoning_parts.append(reasoning)
+        if content:
+            self.content_parts.append(content)
+        return ChatPiece(content=content, reasoning=reasoning)
+
+    def finish_ollama(self) -> ChatResult:
+        """Build the same result shape as a non-streaming Ollama response."""
+        self.flush_pending()
+        data = dict(self._ollama_done)
+        message = dict(data.get("message") or {})
+        message["content"] = "".join(self.content_parts)
+        message["thinking"] = "".join(self.reasoning_parts)
+        if self._ollama_calls:
+            message["tool_calls"] = self._ollama_calls
+        data["message"] = message
+        return parse_ollama_chat(data)
+
+    def finish_openai(self) -> ChatResult:
+        """Build the same result shape as a non-streaming chat completion."""
+        self.flush_pending()
+        calls = []
+        for index in sorted(self._openai_calls):
+            slot = self._openai_calls[index]
+            calls.append(
+                {
+                    "id": slot["id"] or f"call_{index + 1}",
+                    "type": "function",
+                    "function": {
+                        "name": slot["name"],
+                        "arguments": slot["arguments"],
+                    },
+                }
+            )
+        data = {
+            "choices": [
+                {
+                    "message": {
+                        "content": "".join(self.content_parts),
+                        "reasoning_content": "".join(self.reasoning_parts),
+                        "tool_calls": calls,
+                    }
+                }
+            ],
+            "usage": self._usage,
+            "timings": self._timings,
+        }
+        return parse_openai_chat(data)
+
+    def _merge_openai_call(self, raw: Dict[str, Any]) -> None:
+        index = int(raw.get("index") or 0)
+        slot = self._openai_calls.setdefault(
+            index, {"id": "", "name": "", "arguments": ""}
+        )
+        if raw.get("id"):
+            slot["id"] = str(raw["id"])
+        function = raw.get("function") or {}
+        name = function.get("name") or ""
+        if name:
+            slot["name"] = str(name)
+        arguments = function.get("arguments") or ""
+        if arguments:
+            slot["arguments"] += str(arguments)
 
 
 def format_token_rate(result: ChatResult) -> str:
