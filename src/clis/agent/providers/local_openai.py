@@ -49,6 +49,7 @@ class LocalOpenAIProvider(LLMProvider):
         top_p: Optional[float] = None,
         top_k: Optional[int] = None,
         presence_penalty: Optional[float] = None,
+        min_p: float = 0.0,
         reasoning_effort: Optional[str] = None,
     ):
         super().__init__(api_key, base_url, model, temperature, max_tokens, timeout)
@@ -56,6 +57,7 @@ class LocalOpenAIProvider(LLMProvider):
         self.top_p = top_p
         self.top_k = top_k
         self.presence_penalty = presence_penalty
+        self.min_p = min_p
         self.reasoning_effort = reasoning_effort
         self.last_prompt_tokens = 0
         self.probed_window: Optional[int] = None
@@ -133,6 +135,7 @@ class LocalOpenAIProvider(LLMProvider):
             top_p=self.top_p,
             top_k=self.top_k,
             presence_penalty=self.presence_penalty,
+            min_p=self.min_p,
             max_tokens=max_tokens if max_tokens is not None else self.max_tokens,
             reasoning_effort=effort,
         )
@@ -189,6 +192,7 @@ class LocalOpenAIProvider(LLMProvider):
             top_p=self.top_p,
             top_k=self.top_k,
             presence_penalty=self.presence_penalty,
+            min_p=self.min_p,
             max_tokens=max_tokens if max_tokens is not None else self.max_tokens,
             reasoning_effort=effort,
         )
