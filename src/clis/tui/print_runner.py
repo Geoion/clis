@@ -62,6 +62,9 @@ def run_print(
             if event.type == "cancelled":
                 click.echo(event.content, err=True)
                 return 130
+            if event.type == "warning" and event.content:
+                click.echo(event.content, err=True)
+                continue
             if not verbose:
                 continue
             if event.type == "stats" and event.content:
