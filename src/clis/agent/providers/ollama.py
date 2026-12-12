@@ -34,6 +34,7 @@ class OllamaProvider(LLMProvider):
         top_p: Optional[float] = None,
         top_k: Optional[int] = None,
         presence_penalty: Optional[float] = None,
+        min_p: float = 0.0,
         think: Optional[Union[bool, str]] = None,
         keep_alive: str = "30m",
     ):
@@ -52,6 +53,7 @@ class OllamaProvider(LLMProvider):
         self.top_p = top_p
         self.top_k = top_k
         self.presence_penalty = presence_penalty
+        self.min_p = min_p
         self.think = think
         self.keep_alive = keep_alive
         self.last_prompt_tokens = 0
@@ -124,6 +126,7 @@ class OllamaProvider(LLMProvider):
             top_p=self.top_p,
             top_k=self.top_k,
             presence_penalty=self.presence_penalty,
+            min_p=self.min_p,
             num_predict=predict,
             num_ctx=ctx,
             think=thinking,
@@ -188,6 +191,7 @@ class OllamaProvider(LLMProvider):
             top_p=self.top_p,
             top_k=self.top_k,
             presence_penalty=self.presence_penalty,
+            min_p=self.min_p,
             num_predict=predict,
             num_ctx=ctx,
             think=thinking,
@@ -259,6 +263,7 @@ class OllamaProvider(LLMProvider):
             top_p=self.top_p,
             top_k=self.top_k,
             presence_penalty=self.presence_penalty,
+            min_p=self.min_p,
             num_predict=max_tokens if max_tokens is not None else self.max_tokens,
             num_ctx=self.num_ctx,
             think=self.think,
