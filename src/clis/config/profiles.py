@@ -12,6 +12,7 @@ from clis.config.context_budget import (
     LOCAL_AGENT_MAX_TOKENS,
     LOCAL_AGENT_MAX_TOKENS_CAP,
     LOCAL_PREFILL_TIMEOUT_SECONDS,
+    RESERVED_OUTPUT_TOKENS,
 )
 from clis.config.models import LLMConfig
 
@@ -74,6 +75,17 @@ def resolve_actual_window(config: LLMConfig, probed: int | None = None) -> int:
     if reported and reported > 0:
         return min(desired, int(reported))
     return desired
+
+
+def step_max_tokens(configured: str, step_index: int) -> int:
+    """Generation cap for one agent step.
+
+    High and medium thinking need the reserved output budget so a tool call
+    is not cut off. Later low steps stay on the shorter cap.
+    """
+    effort = step_reasoning_effort(configured, step_index)
+    budget = RESERVED_OUTPUT_TOKENS if effort in ("high", "medium") else LOCAL_AGENT_MAX_TOKENS
+    return min(LOCAL_AGENT_MAX_TOKENS_CAP, budget)
 
 
 def local_generation_tokens(config: LLMConfig) -> int:
