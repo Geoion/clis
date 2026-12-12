@@ -23,6 +23,9 @@ LOCAL_AGENT_MAX_TOKENS = 8192
 LOCAL_AGENT_MAX_TOKENS_CAP = 16384
 LOCAL_PREFILL_TIMEOUT_SECONDS = 600
 
+# Compaction summary. Thinking is off for this call, so the cap is the summary itself.
+SUMMARY_MAX_TOKENS = 2048
+
 
 def file_chunk_threshold(window_size: int, reserved_tokens: int, manual: int) -> int:
     """Return the file-block cap in tokens.
