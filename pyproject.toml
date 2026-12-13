@@ -40,6 +40,7 @@ dev = [
     "black>=23.12.0",
     "ruff>=0.1.0",
     "mypy>=1.7.0",
+    "maturin>=1.7,<2",
 ]
 # Advanced code analysis (LSP-based)
 lsp = [
@@ -64,10 +65,10 @@ all = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/eskiyin/clis"
-Repository = "https://github.com/eskiyin/clis"
-Documentation = "https://github.com/eskiyin/clis#readme"
-Issues = "https://github.com/eskiyin/clis/issues"
+Homepage = "https://github.com/Geoion/clis"
+Repository = "https://github.com/Geoion/clis"
+Documentation = "https://github.com/Geoion/clis#readme"
+Issues = "https://github.com/Geoion/clis/issues"
 
 [build-system]
 requires = ["uv_build>=0.9.21,<0.10.0"]
