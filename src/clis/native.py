@@ -1,0 +1,133 @@
+"""Lazy access to the optional ``clis_native`` extension.
+
+The extension is imported on the first search or context-pack call.
+``CLIS_NATIVE=0`` keeps the pure Python implementations.
+"""
+
+from __future__ import annotations
+
+import os
+from typing import Any
+
+_module: Any = None
+_failed = False
+
+
+def native_module() -> Any:
+    """Return the extension module, or None when it should not be used."""
+    global _module, _failed
+    if os.environ.get("CLIS_NATIVE", "1") == "0":
+        return None
+    if _failed:
+        return None
+    if _module is not None:
+        return _module
+    try:
+        import clis_native as module
+    except (ImportError, OSError):
+        _failed = True
+        return None
+    _module = module
+    return _module
+
+
+def native_available() -> bool:
+    """True when the extension is importable and not disabled."""
+    return native_module() is not None
+
+
+def native_status() -> str:
+    """One-line status for ``clis doctor``."""
+    if os.environ.get("CLIS_NATIVE", "1") == "0":
+        return "disabled (CLIS_NATIVE=0)"
+    if native_available():
+        return "loaded"
+    return "python fallback"
+
+
+def reset_native_cache() -> None:
+    """Drop a cached import failure. Tests use this after toggling the env var."""
+    global _module, _failed
+    _module = None
+    _failed = False
+
+
+def grep_search(
+    pattern: str,
+    path: str,
+    regex: bool = False,
+    ignore_case: bool = False,
+    file_pattern: str = "*",
+    max_results: int = 100,
+    context_lines: int = 0,
+) -> dict[str, Any] | None:
+    """Structured search, or None when the extension is unavailable."""
+    module = native_module()
+    if module is None:
+        return None
+    return module.grep_search(
+        pattern,
+        path,
+        regex,
+        ignore_case,
+        file_pattern,
+        max_results,
+        context_lines,
+    )
+
+
+def head_tail(
+    text: str,
+    head_lines: int = 40,
+    tail_lines: int = 15,
+    max_chars: int = 2000,
+) -> str | None:
+    """Truncated text, or None when the extension is unavailable."""
+    module = native_module()
+    if module is None:
+        return None
+    return module.head_tail(text, head_lines, tail_lines, max_chars)
+
+
+def plan_microcompact(
+    messages: list[dict[str, Any]],
+    quality_chars: int,
+    keep_recent: int,
+    tool_stub_chars: int,
+) -> list[dict[str, Any]] | None:
+    module = native_module()
+    if module is None:
+        return None
+    return module.plan_microcompact(messages, quality_chars, keep_recent, tool_stub_chars)
+
+
+def zero_call_compact(
+    messages: list[dict[str, str]],
+    task_text: str,
+    tail_messages: int,
+) -> list[dict[str, Any]] | None:
+    module = native_module()
+    if module is None:
+        return None
+    return module.zero_call_compact(messages, task_text, tail_messages)
+
+
+def local_stage(
+    messages: list[dict[str, Any]],
+    task_text: str,
+    tail_messages: int,
+    quality_chars: int,
+    keep_recent: int,
+    tool_stub_chars: int,
+) -> dict[str, Any] | None:
+    module = native_module()
+    if module is None:
+        return None
+    return module.local_stage(
+        messages,
+        task_text,
+        tail_messages,
+        quality_chars,
+        keep_recent,
+        tool_stub_chars,
+    )
