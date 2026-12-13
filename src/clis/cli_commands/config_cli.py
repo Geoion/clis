@@ -5,8 +5,6 @@ Config commands - Configuration management.
 from typing import Optional
 
 import click
-from rich.console import Console
-from rich.table import Table
 
 from clis.config import ConfigManager
 
@@ -20,6 +18,9 @@ def config_cli():
 @config_cli.command(name="show")
 def show_config() -> None:
     """Show all configuration values"""
+    from rich.console import Console
+    from rich.table import Table
+
     console = Console()
     config_manager = ConfigManager()
     
