@@ -17,6 +17,7 @@ from clis.agent.providers.chat_types import ChatMessage, ChatResult
 from clis.agent.providers.payloads import (
     ChatPiece,
     StreamAssembler,
+    decode_utf8_line,
     openai_chat_payload,
     parse_openai_chat,
     read_model_context,
@@ -209,7 +210,8 @@ class LocalOpenAIProvider(LLMProvider):
                 stream=True,
             ) as response:
                 response.raise_for_status()
-                for line in response.iter_lines(decode_unicode=True):
+                response.encoding = "utf-8"
+                for line in response.iter_lines():
                     if stop and stop():
                         break
                     data = _sse_data(line)
@@ -255,7 +257,7 @@ def _sse_data(line: Any) -> Optional[str]:
     """Return the payload of one server-sent line, or None when it should be skipped."""
     if line is None:
         return None
-    text = str(line).strip()
+    text = decode_utf8_line(line).strip()
     if not text or text.startswith(":"):
         return None
     if text.startswith("data:"):
