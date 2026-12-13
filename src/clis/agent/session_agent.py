@@ -18,7 +18,6 @@ from clis.config.profiles import cloud_provider_message, is_local_provider
 from clis.session.manager import SessionManager
 from clis.session.models import Session
 from clis.tools.base import Tool
-from clis.tools.registry import get_all_tools
 from clis.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -63,11 +62,21 @@ class SessionAgent:
         self.config_manager = config_manager or ConfigManager()
         self.session_manager = session_manager or SessionManager()
         self.session = session or self.session_manager.create()
-        self.tools = tools if tools is not None else get_all_tools()
+        # None loads the registry on the first turn, after the TUI is up.
+        self._tools = tools
         self.on_event = on_event
         self.auto_approve = auto_approve
         self._cancel = threading.Event()
         self._local_memory = None
+
+    @property
+    def tools(self) -> List[Tool]:
+        """Tool instances. The full registry loads on first access."""
+        if self._tools is None:
+            from clis.tools.registry import get_all_tools
+
+            self._tools = get_all_tools()
+        return self._tools
 
     def _emit(self, event: AgentEvent) -> None:
         if self.on_event:
