@@ -12,6 +12,44 @@ from clis.utils.logger import get_logger
 logger = get_logger(__name__)
 
 
+def render_grep_matches(
+    pattern: str,
+    path: str,
+    results: List[Dict[str, Any]],
+    files_searched: int,
+    max_results: int,
+) -> ToolResult:
+    """Format structured matches the way GrepTool always has."""
+    if not results:
+        output = f"No matches found for pattern '{pattern}'\n"
+        output += f"Searched {files_searched} files in {path}"
+    else:
+        output = f"Found {len(results)} match(es) in {files_searched} file(s):\n\n"
+        current_file = None
+        for result in results:
+            if result["file"] != current_file:
+                if current_file is not None:
+                    output += "\n"
+                output += f"=== {result['file']} ===\n"
+                current_file = result["file"]
+            for ctx_line_num, ctx_content in result["context_before"]:
+                output += f"  {ctx_line_num:4d} | {ctx_content}\n"
+            output += f"→ {result['line']:4d} | {result['content']}\n"
+            for ctx_line_num, ctx_content in result["context_after"]:
+                output += f"  {ctx_line_num:4d} | {ctx_content}\n"
+        if len(results) >= max_results:
+            output += f"\n(Results limited to {max_results}. Use max_results parameter to see more.)"
+    return ToolResult(
+        success=True,
+        output=output,
+        metadata={
+            "count": len(results),
+            "files_searched": files_searched,
+            "results": results,
+        },
+    )
+
+
 class GrepTool(Tool):
     """Enhanced code search tool with regex support."""
     
@@ -107,7 +145,29 @@ class GrepTool(Tool):
                     output="",
                     error=f"Path does not exist: {path}"
                 )
-            
+
+            from clis.native import grep_search
+
+            native = grep_search(
+                pattern=pattern,
+                path=str(path_obj),
+                regex=regex,
+                ignore_case=ignore_case,
+                file_pattern=file_pattern,
+                max_results=max_results,
+                context_lines=context_lines,
+            )
+            if native is not None and not native.get("fallback"):
+                if native.get("error"):
+                    return ToolResult(success=False, output="", error=str(native["error"]))
+                return render_grep_matches(
+                    pattern,
+                    path,
+                    list(native.get("results") or []),
+                    int(native.get("files_searched") or 0),
+                    max_results,
+                )
+
             # Compile pattern
             flags = re.IGNORECASE if ignore_case else 0
             try:
@@ -208,45 +268,7 @@ class GrepTool(Tool):
                 if len(results) >= max_results:
                     break
             
-            # Format output
-            if not results:
-                output = f"No matches found for pattern '{pattern}'\n"
-                output += f"Searched {files_searched} files in {path}"
-            else:
-                output = f"Found {len(results)} match(es) in {files_searched} file(s):\n\n"
-                
-                current_file = None
-                for result in results:
-                    # Print file header if changed
-                    if result['file'] != current_file:
-                        if current_file is not None:
-                            output += "\n"
-                        output += f"=== {result['file']} ===\n"
-                        current_file = result['file']
-                    
-                    # Print context before
-                    for ctx_line_num, ctx_content in result['context_before']:
-                        output += f"  {ctx_line_num:4d} | {ctx_content}\n"
-                    
-                    # Print matching line
-                    output += f"→ {result['line']:4d} | {result['content']}\n"
-                    
-                    # Print context after
-                    for ctx_line_num, ctx_content in result['context_after']:
-                        output += f"  {ctx_line_num:4d} | {ctx_content}\n"
-                
-                if len(results) >= max_results:
-                    output += f"\n(Results limited to {max_results}. Use max_results parameter to see more.)"
-            
-            return ToolResult(
-                success=True,
-                output=output,
-                metadata={
-                    'count': len(results),
-                    'files_searched': files_searched,
-                    'results': results
-                }
-            )
+            return render_grep_matches(pattern, path, results, files_searched, max_results)
         
         except Exception as e:
             logger.error(f"Error during grep: {e}")
