@@ -348,6 +348,27 @@ class TestGrepTool:
             assert not broken.success
             assert "Invalid regex" in broken.error
 
+    def test_grep_skips_gitignored_and_hidden_files(self, tmp_path):
+        """Gitignore and hidden paths stay out of native search results."""
+        from clis.native import native_available
+
+        if not native_available():
+            pytest.skip("native module required for gitignore-aware search")
+        root = tmp_path
+        (root / ".git").mkdir()
+        (root / ".gitignore").write_text("secret.txt\n", encoding="utf-8")
+        (root / "keep.py").write_text("needle\n", encoding="utf-8")
+        (root / "secret.txt").write_text("needle\n", encoding="utf-8")
+        hidden = root / ".hidden"
+        hidden.mkdir()
+        (hidden / "skip.py").write_text("needle\n", encoding="utf-8")
+
+        result = GrepTool().execute(pattern="needle", path=str(root))
+        assert result.success
+        assert "keep.py" in result.output
+        assert "secret.txt" not in result.output
+        assert "skip.py" not in result.output
+
 
 class TestSearchReplaceTool:
     """Tests for search_replace tool."""
