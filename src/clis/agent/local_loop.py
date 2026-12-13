@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from typing import Any, Dict, Generator, List, Optional
 
 from clis.agent.context_pack import (
@@ -41,6 +42,8 @@ from clis.session.models import Session
 from clis.skills import note_for_query
 from clis.tools.base import Tool, ToolExecutor
 from clis.utils.platform import get_clis_dir, get_platform, get_shell
+from clis.utils.timing import enabled as timing_enabled
+from clis.utils.timing import format_turn
 
 logger = logging.getLogger(__name__)
 
@@ -441,29 +444,48 @@ class LocalToolLoop:
             )
             return result.content or result.reasoning
 
+        clock = {"pack_ms": 0.0, "model_ms": 0.0, "tool_ms": 0.0}
+        tool_spans: List[Dict[str, Any]] = []
+
         def pack():
+            started = time.perf_counter()
             try:
-                packed = prepare_conversation(
-                    session.messages,
-                    actual,
-                    task_text,
-                    store,
-                    summarize=summarize,
-                )
-            except Exception as exc:
-                logger.warning("Summary compaction failed, keeping the zero-call form: %s", exc)
-                packed = prepare_conversation(
-                    session.messages,
-                    actual,
-                    task_text,
-                    store,
-                    summarize=None,
-                )
-            messages = [ChatMessage(role="system", content=system_text)] + [
-                message for message in packed if message.role != "system"
-            ]
-            noted = _attach_skill_note(messages, user_query, note_for_query(user_query))
-            return _attach_skill_note(noted, user_query, _memory_note(self.memory))
+                try:
+                    packed = prepare_conversation(
+                        session.messages,
+                        actual,
+                        task_text,
+                        store,
+                        summarize=summarize,
+                    )
+                except Exception as exc:
+                    logger.warning("Summary compaction failed, keeping the zero-call form: %s", exc)
+                    packed = prepare_conversation(
+                        session.messages,
+                        actual,
+                        task_text,
+                        store,
+                        summarize=None,
+                    )
+                messages = [ChatMessage(role="system", content=system_text)] + [
+                    message for message in packed if message.role != "system"
+                ]
+                noted = _attach_skill_note(messages, user_query, note_for_query(user_query))
+                return _attach_skill_note(noted, user_query, _memory_note(self.memory))
+            finally:
+                clock["pack_ms"] += (time.perf_counter() - started) * 1000.0
+
+        def _done(content: str) -> AgentEvent:
+            meta: Dict[str, Any] = {}
+            if timing_enabled():
+                meta = {
+                    "timing": format_turn(clock["pack_ms"], clock["model_ms"], clock["tool_ms"]),
+                    "pack_ms": clock["pack_ms"],
+                    "model_ms": clock["model_ms"],
+                    "tool_ms": clock["tool_ms"],
+                    "tools": list(tool_spans),
+                }
+            return AgentEvent(type="done", content=content, meta=meta)
 
         conversation = pack()
         limit = compact_threshold(actual)
@@ -485,6 +507,7 @@ class LocalToolLoop:
             streamed_thinking = False
             result = None
             effort = step_reasoning_effort(configured, step)
+            model_started = time.perf_counter()
             for piece in _open_stream(
                 provider,
                 conversation,
@@ -511,6 +534,7 @@ class LocalToolLoop:
                     )
                 if piece.seal:
                     yield AgentEvent(type="stream", meta={"stream": "seal"})
+            clock["model_ms"] += (time.perf_counter() - model_started) * 1000.0
             if cancelled():
                 yield AgentEvent(type="cancelled", content="Turn cancelled")
                 return
@@ -570,7 +594,7 @@ class LocalToolLoop:
                     pending = reminder
                     continue
                 final = result.content or result.reasoning or "Task finished."
-                yield AgentEvent(type="done", content=final)
+                yield _done(final)
                 return
 
             batch = [
@@ -623,7 +647,11 @@ class LocalToolLoop:
                 if hint is not None:
                     output, success = hint, True
                 else:
+                    tool_started = time.perf_counter()
                     output, success = self._execute(call)
+                    elapsed = (time.perf_counter() - tool_started) * 1000.0
+                    clock["tool_ms"] += elapsed
+                    tool_spans.append({"name": call.name, "ms": elapsed})
                     calls.note(call.name, arguments, self.memory, changed=success)
                 path = str(arguments.get("path") or arguments.get("file") or "")
                 stored = output
@@ -680,7 +708,7 @@ class LocalToolLoop:
                 conversation = pack()
 
         yield AgentEvent(type="warning", content="Stopped at the step cap.")
-        yield AgentEvent(type="done", content=final)
+        yield _done(final)
 
     def _execute(self, call: ToolCall) -> tuple:
         arguments = call.arguments if isinstance(call.arguments, dict) else {}
