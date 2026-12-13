@@ -9,6 +9,18 @@ from clis.session.models import Message
 
 def head_tail(text: str, head_lines: int = 40, tail_lines: int = 15, max_chars: int = 2000) -> str:
     """Keep the start, the error lines, and the end of a long block."""
+    from clis.native import head_tail as native_head_tail
+
+    native = native_head_tail(text, head_lines, tail_lines, max_chars)
+    if native is not None:
+        return native
+    return _head_tail_python(text, head_lines, tail_lines, max_chars)
+
+
+def _head_tail_python(
+    text: str, head_lines: int = 40, tail_lines: int = 15, max_chars: int = 2000
+) -> str:
+    """Python fallback for :func:`head_tail`."""
     if len(text) <= max_chars:
         return text
     lines = text.splitlines()
