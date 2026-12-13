@@ -189,6 +189,10 @@ class ClisApp(App):
         )
 
     def on_mount(self) -> None:
+        from clis.utils.timing import log_startup, mark
+
+        mark("tui_ready")
+        log_startup()
         # Apply ANSI theme first so backgrounds stay transparent / terminal-native
         try:
             self.theme = preferred_textual_theme()
@@ -550,6 +554,9 @@ class ClisApp(App):
             messages.finish_tool(event.content, bool(event.meta.get("success", True)))
         elif event.type == "done":
             messages.finish_stream("assistant", event.content)
+            timing = event.meta.get("timing")
+            if timing:
+                self.query_one("#status", StatusBar).update_status(timing=str(timing))
         elif event.type == "error":
             messages.add_message("error", event.content)
         elif event.type == "cancelled":
