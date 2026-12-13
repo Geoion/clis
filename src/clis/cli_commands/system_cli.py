@@ -5,6 +5,36 @@ System commands - System info, version, doctor, etc.
 import click
 
 
+@click.command(name="update")
+def update() -> None:
+    """Install or upgrade CLIS from Homebrew."""
+    import shutil
+    import subprocess
+    import sys
+
+    from clis.install import brew_formula, brew_keg_name, brew_update_commands
+
+    if shutil.which("brew") is None:
+        click.echo(
+            "Homebrew is not on PATH. Install it from https://brew.sh "
+            "then run: brew install geoion/tap/clis",
+            err=True,
+        )
+        sys.exit(1)
+
+    formula = brew_formula()
+    listed = subprocess.run(
+        ["brew", "list", "--formula", brew_keg_name(formula)],
+        capture_output=True,
+        text=True,
+    )
+    for cmd in brew_update_commands(listed.returncode == 0, formula):
+        click.echo("+ " + " ".join(cmd))
+        result = subprocess.run(cmd)
+        if result.returncode != 0:
+            sys.exit(result.returncode)
+
+
 @click.command(name="version")
 def version() -> None:
     """Show version information"""
@@ -40,6 +70,9 @@ def doctor() -> None:
     
     sys_table.add_row("CLIS Version", __version__)
     sys_table.add_row("Python Version", f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}")
+    from clis.native import native_status
+
+    sys_table.add_row("Native module", native_status())
     sys_table.add_row("Platform", get_platform())
     sys_table.add_row("OS", f"{platform.system()} {platform.release()}")
     sys_table.add_row("Architecture", platform.machine())
@@ -131,6 +164,7 @@ def doctor() -> None:
     console.print("\n[bold green]✅ Environment check complete![/bold green]")
     console.print("\n💡 Tips:")
     console.print("  • Run [cyan]clis init[/cyan] to initialize configuration")
+    console.print("  • Run [cyan]clis update[/cyan] to install or upgrade from Homebrew")
     console.print("  • Run [cyan]clis skill list[/cyan] to see available skills")
     console.print("  • Run [cyan]clis config show[/cyan] to view configuration")
 
