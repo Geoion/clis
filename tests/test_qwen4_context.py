@@ -31,6 +31,7 @@ from clis.agent.providers.chat_types import ChatMessage, ChatResult, ToolCall
 from clis.agent.providers.local_openai import _sse_data
 from clis.agent.providers.payloads import (
     StreamAssembler,
+    decode_utf8_line,
     format_token_rate,
     ollama_chat_payload,
     openai_chat_payload,
@@ -256,6 +257,19 @@ def test_stream_chunks_join_text_and_tool_calls():
     assert _sse_data(": keep-alive") is None
 
 
+def test_stream_lines_keep_chinese_utf8():
+    """Streaming must decode UTF-8 bytes, not ISO-8859-1."""
+    chinese = "我可以在这个工作区里帮你"
+    raw = json.dumps({"message": {"content": chinese}}, ensure_ascii=False).encode("utf-8")
+    decoded = decode_utf8_line(raw)
+    assert json.loads(decoded)["message"]["content"] == chinese
+    # The bug: UTF-8 read as Latin-1 looks like mojibake, not Chinese.
+    assert raw.decode("latin-1") != decoded
+    assert "我" not in raw.decode("latin-1")
+    sse = _sse_data(b'data: {"a": "\xe4\xbd\xa0"}')
+    assert sse == '{"a": "你"}'
+
+
 def test_qwen4_prefix_budget_and_cutoff():
     prompt = _system_prompt()
     assert "Files read" not in prompt
@@ -434,6 +448,18 @@ def test_config_set_writes_typed_values(tmp_path: Path):
     loaded = manager.load_llm_config()
     assert loaded.model.temperature == 0.7
     assert loaded.model.top_p == 0.8
+
+
+def test_head_tail_keeps_errors_inside_the_cap():
+    from clis.session.transcript import head_tail
+
+    lines = [f"line {index}" for index in range(80)]
+    lines[50] = "Error: boom"
+    text = "\n".join(lines) + "\n" + ("z" * 3000)
+    out = head_tail(text, max_chars=800)
+    assert "Error: boom" in out
+    assert "line 0" in out
+    assert len(out) <= 802
 
 
 def test_recent_context_keeps_early_user_text():
