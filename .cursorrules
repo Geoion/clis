@@ -18,7 +18,6 @@ alwaysApply: true
 
 **Allowed markdown files** (can be created/updated):
 - `README.md` - Project overview and usage guide
-- `docs/TODO.md` - Main TODO/task list
 
 **FORBIDDEN** (do NOT create without explicit request):
 - Any summary files (e.g., `COMPLETION_SUMMARY.md`, `SUMMARY.md`)
@@ -29,14 +28,14 @@ alwaysApply: true
 
 ### Why This Rule Exists
 1. **Avoid clutter** - Too many documentation files make the repo messy
-2. **Single source of truth** - README.md and TODO.md should be sufficient
+2. **Single source of truth** - README.md is the user-facing document
 3. **User control** - User should decide what documentation to create
 4. **Git history** - Unnecessary files pollute git history
 
 ### What to Do Instead
 When you want to document something:
 1. **Update README.md** - For user-facing documentation
-2. **Update docs/TODO.md** - For task tracking and progress
+2. **Say it in the chat** - For task progress
 3. **Add comments in code** - For technical documentation
 4. **Ask the user first** - If you think a new document is needed
 
@@ -54,7 +53,6 @@ write_file("TODAY_SUMMARY.md", "...")
 ```python
 # This is OK
 update_file("README.md", "...")
-update_file("docs/TODO.md", "...")
 ```
 
 ✅ **CORRECT** - Asking first:
@@ -123,13 +121,12 @@ raise ValueError("Invalid parameter")
 ## Communication
 
 ### When Working on Tasks
-- Update TODO.md to track progress
+- Report progress in the chat
 - Use code comments for technical details
 - Keep user informed via chat, not via creating documentation files
 
 ### Completion Reports
 - Provide completion summary in chat
-- Update TODO.md with completion status
 - Do NOT create separate summary files
 
 ---
