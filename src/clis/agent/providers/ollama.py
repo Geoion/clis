@@ -12,6 +12,7 @@ from clis.agent.providers.chat_types import ChatMessage, ChatResult
 from clis.agent.providers.payloads import (
     ChatPiece,
     StreamAssembler,
+    decode_utf8_line,
     ollama_chat_payload,
     parse_ollama_chat,
 )
@@ -207,13 +208,14 @@ class OllamaProvider(LLMProvider):
                 stream=True,
             ) as response:
                 response.raise_for_status()
-                for line in response.iter_lines(decode_unicode=True):
+                response.encoding = "utf-8"
+                for line in response.iter_lines():
                     if stop and stop():
                         break
                     if not line:
                         continue
                     try:
-                        piece = assembler.add_ollama(json.loads(line))
+                        piece = assembler.add_ollama(json.loads(decode_utf8_line(line)))
                     except json.JSONDecodeError:
                         logger.warning("Skipping a malformed Ollama stream line")
                         continue
@@ -281,10 +283,11 @@ class OllamaProvider(LLMProvider):
             )
             response.raise_for_status()
 
+            response.encoding = "utf-8"
             for line in response.iter_lines():
                 if line:
                     try:
-                        result = requests.compat.json.loads(line)
+                        result = json.loads(decode_utf8_line(line))
                         chunk = (result.get("message") or {}).get("content") or ""
                         if chunk:
                             yield chunk
