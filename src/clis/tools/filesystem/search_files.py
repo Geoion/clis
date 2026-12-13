@@ -3,20 +3,29 @@ Search files tool - search for text patterns in files.
 """
 
 import re
-import subprocess
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from clis.tools.base import Tool, ToolResult
-from clis.tools.utils import has_command
 from clis.utils.logger import get_logger
-from clis.utils.platform import is_windows
 
 logger = get_logger(__name__)
 
 
+def _format_search(results: List) -> ToolResult:
+    """Render native matches as path:line:text lines."""
+    if not results:
+        return ToolResult(success=True, output="No matches found", metadata={"matches": 0})
+    lines = [f"{item['file']}:{item['line']}:{item['content']}" for item in results]
+    return ToolResult(
+        success=True,
+        output="\n".join(lines),
+        metadata={"matches": len(lines)},
+    )
+
+
 class SearchFilesTool(Tool):
-    """Search for text patterns in files using grep or ripgrep."""
+    """Search for text patterns in files."""
     
     @property
     def name(self) -> str:
@@ -24,7 +33,10 @@ class SearchFilesTool(Tool):
     
     @property
     def description(self) -> str:
-        return "Search for text patterns in files (basic search, no regex control). Use grep tool for advanced regex features. Cross-platform (uses ripgrep/grep/Python)."
+        return (
+            "Search for text patterns in files (basic search, no regex control). "
+            "Use grep tool for advanced regex features."
+        )
     
     @property
     def parameters(self) -> Dict[str, Any]:
@@ -70,14 +82,23 @@ class SearchFilesTool(Tool):
                     output="",
                     error=f"Path does not exist: {path}"
                 )
-            
-            # Choose search tool based on platform and availability
-            if has_command("rg"):  # ripgrep (best, cross-platform)
-                return self._search_with_ripgrep(pattern, path, file_pattern, case_sensitive, max_results)
-            elif not is_windows():  # Unix systems with grep
-                return self._search_with_grep(pattern, path, file_pattern, case_sensitive, max_results)
-            else:  # Windows fallback
-                return self._search_with_python(pattern, path, file_pattern, case_sensitive, max_results)
+
+            from clis.native import grep_search
+
+            native = grep_search(
+                pattern=pattern,
+                path=str(path_obj),
+                regex=True,
+                ignore_case=not case_sensitive,
+                file_pattern=file_pattern or "*",
+                max_results=max_results,
+                context_lines=0,
+            )
+            if native is not None and not native.get("fallback"):
+                if native.get("error"):
+                    return ToolResult(success=False, output="", error=str(native["error"]))
+                return _format_search(list(native.get("results") or []))
+            return self._search_with_python(pattern, path, file_pattern, case_sensitive, max_results)
         
         except Exception as e:
             logger.error(f"Error searching files: {e}")
@@ -85,76 +106,6 @@ class SearchFilesTool(Tool):
                 success=False,
                 output="",
                 error=f"Error searching files: {str(e)}"
-            )
-    
-    def _search_with_ripgrep(self, pattern: str, path: str, file_pattern: Optional[str],
-                             case_sensitive: bool, max_results: int) -> ToolResult:
-        """Search using ripgrep."""
-        cmd = ["rg", "-n", "--max-count", str(max_results)]
-        
-        if not case_sensitive:
-            cmd.append("-i")
-        
-        if file_pattern:
-            cmd.extend(["-g", file_pattern])
-        
-        cmd.extend([pattern, path])
-        
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
-        
-        if result.returncode == 0:
-            return ToolResult(
-                success=True,
-                output=result.stdout,
-                metadata={"matches": len(result.stdout.split('\n')) if result.stdout else 0}
-            )
-        elif result.returncode == 1:  # No matches
-            return ToolResult(
-                success=True,
-                output="No matches found",
-                metadata={"matches": 0}
-            )
-        else:
-            return ToolResult(
-                success=False,
-                output="",
-                error=result.stderr or "Search failed"
-            )
-    
-    def _search_with_grep(self, pattern: str, path: str, file_pattern: Optional[str],
-                          case_sensitive: bool, max_results: int) -> ToolResult:
-        """Search using grep (Unix)."""
-        cmd = ["grep", "-r", "-n"]
-        
-        if not case_sensitive:
-            cmd.append("-i")
-        
-        if file_pattern:
-            cmd.append(f"--include={file_pattern}")
-        
-        cmd.extend([pattern, path])
-        
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
-        
-        if result.returncode == 0:
-            lines = result.stdout.split('\n')[:max_results]
-            output = '\n'.join(lines)
-            return ToolResult(
-                success=True,
-                output=output,
-                metadata={"matches": len(lines)}
-            )
-        elif result.returncode == 1:
-            return ToolResult(
-                success=True,
-                output="No matches found",
-                metadata={"matches": 0}
-            )
-        else:
-            return ToolResult(
-                success=False,
-                output="",
-                error=result.stderr or "Search failed"
             )
     
     def _search_with_python(self, pattern: str, path: str, file_pattern: Optional[str],
