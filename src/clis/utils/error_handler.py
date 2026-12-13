@@ -239,8 +239,8 @@ class ErrorMessageBuilder:
     ERROR_SUGGESTIONS = {
         "ModuleNotFoundError": [
             "Check if required dependencies are installed",
-            "Run: pip install -e .",
-            "Check if Python environment is correct"
+            "Install or upgrade from Homebrew: brew install geoion/tap/clis, or clis update",
+            "From a git checkout, run scripts/dev-install.sh"
         ],
         "FileNotFoundError": [
             "Confirm file path is correct",
@@ -323,7 +323,7 @@ class ErrorMessageBuilder:
         # Add help links
         output += f"""
 📚 Get Help:
-   - View documentation: https://github.com/eskiyin/clis#readme
+   - View documentation: https://github.com/Geoion/clis#readme
    - Run diagnostics: clis doctor
    - View detailed logs: ~/.clis/logs/clis.log
 """
