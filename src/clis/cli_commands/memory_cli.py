@@ -15,12 +15,48 @@ import os
 from datetime import datetime, timedelta
 
 import click
-from rich.console import Console
-from rich.table import Table
-from rich.panel import Panel
-from rich.tree import Tree
 
-console = Console()
+
+class _Lazy:
+    """Import Rich the first time a memory command renders."""
+
+    def __init__(self, loader):
+        self._loader = loader
+        self._value = None
+
+    def _get(self):
+        if self._value is None:
+            self._value = self._loader()
+        return self._value
+
+    def __call__(self, *args, **kwargs):
+        return self._get()(*args, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self._get(), name)
+
+
+def _load_console():
+    from rich.console import Console
+
+    return Console()
+
+
+def _load_table():
+    from rich.table import Table
+
+    return Table
+
+
+def _load_panel():
+    from rich.panel import Panel
+
+    return Panel
+
+
+console = _Lazy(_load_console)
+Table = _Lazy(_load_table)
+Panel = _Lazy(_load_panel)
 
 
 @click.group(name="memory")
