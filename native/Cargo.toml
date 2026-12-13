@@ -1,0 +1,21 @@
+[package]
+name = "clis-native"
+version = "0.2.0"
+edition = "2021"
+description = "Native search and context packing for CLIS"
+license = "Apache-2.0"
+
+# Point this at the project interpreter before `cargo test` or `maturin develop`.
+# Example: PYO3_PYTHON=../.venv/bin/python maturin develop --release
+
+[lib]
+name = "clis_native"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pyo3 = { version = "0.24", features = ["extension-module"] }
+ignore = "0.4"
+grep-regex = "0.1"
+grep-searcher = "0.1"
+globset = "0.4"
+regex = "1"
