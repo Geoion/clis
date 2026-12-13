@@ -41,12 +41,15 @@ class ClisApp(App):
     # Transparent screen + ANSI theme so terminal dark/light (and opacity) show through
     CSS = APP_CSS
     BINDINGS = [
-        # High-priority so these work even when ComposerInput is focused
-        Binding("ctrl+c", "quit_app", "Quit", show=False, priority=True),
+        # High-priority so these work even when ComposerInput is focused.
+        # Ctrl+C is bound on ComposerInput so a draft can be cleared first.
         Binding("escape", "cancel_turn", "Cancel", show=False, priority=True),
         Binding("ctrl+d", "quit_app", "Quit", show=False, priority=True),
-        Binding("ctrl+p", "show_help", "Commands", show=False),
-        Binding("ctrl+t", "toggle_appearance", "Theme", show=False),
+        Binding("ctrl+t", "toggle_thinking_visibility", "Thinking", show=False, priority=True),
+        Binding("shift+tab", "cycle_thinking", "Effort", show=False, priority=True),
+        Binding("alt+t", "toggle_appearance", "Theme", show=False, priority=True),
+        Binding("pageup", "scroll_transcript_up", "Page up", show=False, priority=True),
+        Binding("pagedown", "scroll_transcript_down", "Page down", show=False, priority=True),
         Binding("ctrl+o", "toggle_shell_output", "Expand shell", show=False, priority=True),
     ]
 
@@ -68,6 +71,8 @@ class ClisApp(App):
         )
         # Do NOT name this `_running` — Textual App already uses that attribute.
         self._turn_active = False
+        # Empty-draft Ctrl+C arms this; the next Ctrl+C quits.
+        self._ctrl_c_quit_armed = False
         self._model_name = self._resolve_model_name()
         self._appearance_override: Optional[str] = None
         # Sequential id for shell card footers (⟦Artifact: N⟧)
@@ -229,8 +234,47 @@ class ClisApp(App):
         composer = self.query_one("#composer", Composer)
         composer.shell_cwd = self.session.cwd or os.getcwd()
 
+    def action_toggle_thinking_visibility(self) -> None:
+        """Ctrl+T — persist model.hide_thinking and report the new state."""
+        messages = self.query_one("#messages", MessageList)
+        try:
+            cfg = self.config_manager.load_llm_config()
+            hidden = not bool(cfg.model.hide_thinking)
+            self.config_manager.set_config_value("model.hide_thinking", hidden)
+        except Exception as exc:
+            messages.add_message("error", f"Failed to update config: {exc}")
+            return
+        state = "hidden" if hidden else "shown"
+        messages.add_message("system", f"Thinking text {state}.")
+
+    def action_cycle_thinking(self) -> None:
+        """Shift+Tab — cycle reasoning effort and persist it."""
+        from clis.config.profiles import save_thinking_level, thinking_level_label
+
+        messages = self.query_one("#messages", MessageList)
+        order = ("off", "low", "medium", "high")
+        try:
+            cfg = self.config_manager.load_llm_config()
+            label = thinking_level_label(cfg.model.reasoning_effort or "high")
+            if label not in order:
+                label = "high"
+            nxt = order[(order.index(label) + 1) % len(order)]
+            saved = save_thinking_level(self.config_manager, nxt)
+        except Exception as exc:
+            messages.add_message("error", f"Failed to update config: {exc}")
+            return
+        messages.add_message("system", f"Thinking: {saved}")
+
+    def action_scroll_transcript_up(self) -> None:
+        """PageUp — scroll the transcript while the composer stays focused."""
+        self.query_one("#messages", MessageList).scroll_page_up(animate=False)
+
+    def action_scroll_transcript_down(self) -> None:
+        """PageDown — scroll the transcript while the composer stays focused."""
+        self.query_one("#messages", MessageList).scroll_page_down(animate=False)
+
     def action_toggle_appearance(self) -> None:
-        """Cycle textual-ansi → textual-dark → textual-light (Ctrl+T)."""
+        """Cycle textual-ansi → textual-dark → textual-light (Alt+T)."""
         order = ["textual-ansi", "textual-dark", "textual-light"]
         current = getattr(self, "theme", None) or "textual-ansi"
         try:
@@ -288,11 +332,27 @@ class ClisApp(App):
         self.action_cancel_turn()
 
     def on_composer_quit_requested(self, event: Composer.QuitRequested) -> None:
+        """Ctrl+C from the composer: clear a draft, or quit on the next press."""
         event.stop()
+        self.action_ctrl_c()
+
+    def action_ctrl_c(self) -> None:
+        """Clear a non-empty draft. Quit only when the next press finds it empty."""
+        composer = self.query_one("#composer", Composer)
+        messages = self.query_one("#messages", MessageList)
+        if composer.input.text:
+            composer.clear_input()
+            self._ctrl_c_quit_armed = False
+            messages.add_message("system", "Input cleared.")
+            return
+        if not self._ctrl_c_quit_armed:
+            self._ctrl_c_quit_armed = True
+            messages.add_message("system", "Press Ctrl+C again to quit.")
+            return
         self.action_quit_app()
 
     def action_quit_app(self) -> None:
-        """Exit the TUI (Ctrl+C / Ctrl+D)."""
+        """Exit the TUI (Ctrl+D, or Ctrl+C again on an empty draft)."""
         if self._turn_active:
             self.agent.cancel()
         self.exit()
@@ -318,7 +378,7 @@ class ClisApp(App):
             composer.leave_command_mode()
         else:
             self.query_one("#messages", MessageList).add_message(
-                "system", "Nothing to cancel. Ctrl+C to quit."
+                "system", "Nothing to cancel. Ctrl+D to quit."
             )
 
     def _run_builtin_command(self, text: str) -> None:
