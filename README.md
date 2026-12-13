@@ -1,121 +1,68 @@
-# CLIS - AI-Powered Terminal Assistant
+# CLIS
 
-<div align="center">
-
-**Local coding agent for Ollama, Strata, and Unsloth**
+Local coding agent for Ollama, Strata, and Unsloth.
 
 [![Python Version](https://img.shields.io/badge/python-3.8%2B-blue)](https://www.python.org/downloads/)
 [![License](https://img.shields.io/badge/license-Apache%202.0-green)](LICENSE)
 [![Version](https://img.shields.io/badge/version-0.2.0-orange)](CHANGELOG.md)
 
-[Quick Start](#-quick-start) • [Usage](#-usage) • [Commands](#-commands) • [Documentation](#-documentation)
+Cloud APIs stay with Pi and Oh My Pi. CLIS talks only to a local model on this machine.
 
-</div>
-
----
-
-## 🎯 What is CLIS?
-
-**CLIS** (Command Line Intelligence System) is a terminal coding agent for a local model on this machine. Cloud APIs stay with Pi and Oh My Pi. CLIS talks to Ollama, Strata, or Unsloth.
-
-- ✅ **Interactive TUI** - Run `clis` to open a full-screen chat UI (Textual)
-- ✅ **Headless mode** - `clis -p "query"` for scripts and CI
-- ✅ **Session resume** - `--resume` / `--continue` and `/resume` in the TUI
-- ✅ **Local runtimes** - `/runtime ollama|strata|unsloth`, `/context 256k`
-- ✅ **Native tool calls** - one short system prompt, tool results kept as titled blocks
-- ✅ **Tools** - Editing, search, and shell. Git and Docker are built-in skills
-- ✅ **Open Skills System** - Customizable domain knowledge
-- ✅ **Cross-platform** - Windows/macOS/Linux (Warp / Starship / Oh My Posh compatible)
+`clis` opens a Textual TUI. `clis -p "query"` runs one headless turn for scripts. `--resume` and `--continue` reopen a session. Git and Docker are markdown skills; the model runs them with a shell command.
 
 ---
 
-## 🚀 Quick Start
+## Install
 
-### Installation
+Homebrew:
 
 ```bash
-# Clone repository
-git clone https://github.com/Geoion/clis.git
-cd clis
-
-# Install (all dependencies will be installed automatically)
-pip install -e .
+brew install geoion/tap/clis
+clis update
 ```
 
-### Initialize
+The formula is [`clis`](https://github.com/Geoion/homebrew-tap) in the `geoion/tap` tap. `clis update` taps that repo, runs `brew update`, then `brew upgrade geoion/tap/clis`. If the formula is missing, it runs `brew install geoion/tap/clis`. Set `CLIS_BREW_FORMULA` when the token is different.
+
+A git checkout uses the debug installer. It creates `.venv`, runs `pip install -e ".[dev]"`, then builds the native extension. Rust (`cargo`) is required for that build. Without `cargo`, the script exits after the editable install.
 
 ```bash
-# Looks for ollama, strata, and unsloth on PATH, and lists models
-# already loaded by a running server. Nothing is launched.
+git clone https://github.com/Geoion/clis.git
+cd clis
+scripts/dev-install.sh
+.venv/bin/clis
+```
+
+## First run
+
+```bash
+# Looks for ollama, strata, and unsloth on PATH.
+# Lists models already loaded by a running server. Nothing is launched.
 clis init
 
-# Or choose the local runtime (default is Ollama)
 clis init --provider ollama
 clis init --provider strata
 clis init --provider unsloth
-```
 
-### First Command
-
-```bash
-# Interactive TUI (default)
 clis
-
-# Resume sessions
 clis --continue
 clis --resume <session_id>
-
-# Headless one-shot (scripts / CI)
-clis -p "list all Python files"
-clis -p "show my git changes"
+clis -p "list Python files in src"
 ```
 
-**Migration:** `clis run "…"` → `clis -p "…"`; there is no `clis chat` — just run `clis`.
+`clis run "…"` is a migration stub (exit 2). Use `clis -p "…"`. There is no `clis chat`.
 
----
-
-## 💡 Usage
-
-Open the TUI with `clis`, then type natural language (or use `-p` for one-shot):
-
-### Git Workflow
+## Usage
 
 ```bash
 clis -p "show git status"
-clis -p "show my changes"
-clis -p "commit modified files by directory"
-clis -p "push to remote"
-```
-
-### Docker Management
-
-```bash
+clis -p "commit the modified files"
 clis -p "list running containers"
-clis -p "show logs of web-app"
-clis -p "show container stats"
+clis -p "find TODOs in Python files"
 ```
 
-### Code Editing & Analysis
+### TUI
 
-```bash
-clis -p "find all TODOs in Python files"
-clis -p "replace print with logger in main.py"
-clis -p "check linter errors in src/"
-```
-
-### System & Background Tasks
-
-```bash
-clis -p "show system info"
-clis -p "is port 8000 open?"
-clis -p "start dev server in background"
-```
-
-### TUI keys & slash commands
-
-Oh My Pi–style editor with Warp-style context tags above the input.
-
-The composer stays on the agent. On open, the word CLIS draws in the transcript one letter at a time, then the version sits under it. Type `/` to open built-in commands. `/effort` (also `/thinking`) sets the thinking level: `off`, `low`, `medium`, `high`. `/config list`, `/config get <key>`, and `/config set <key> <value>` read and write `~/.clis/config/llm.yaml`. `model.reasoning_effort` is the switch; `model.hide_thinking` only hides the transcript.
+The composer stays on the agent. On open, CLIS is drawn one letter at a time, then the version. Type `/` for built-in commands. The background is transparent and defaults to `textual-ansi`, so it follows the terminal appearance.
 
 | Action | How |
 |--------|-----|
@@ -127,149 +74,83 @@ The composer stays on the agent. On open, the word CLIS draws in the transcript 
 | Run the highlighted command | Enter |
 | Cancel turn / close the list | Esc |
 | Quit | Ctrl+C / Ctrl+D / `/exit` |
-| Theme | Ctrl+T cycles `textual-ansi` (transparent) / dark / light |
+| Theme | Ctrl+T cycles `textual-ansi` / dark / light |
 
-The TUI screen background is **transparent** and defaults to Textual's `textual-ansi` theme so it follows your terminal dark/light appearance (including Warp/iTerm transparency).
+Slash commands:
 
+| Command | What it does |
+|---------|----------------|
+| `/model` | Show or set the model name |
+| `/runtime` | `ollama`, `strata`, or `unsloth` |
+| `/context` | Set the context size, for example `256k`. Add `--restart` to relaunch Strata or Unsloth |
+| `/kv` | Strata `--kv`: `q4_0`, `int8`, `k8v4`, `fp16` |
+| `/port` | Local runtime port |
+| `/apply` | Show or run the launch command. `--restart` relaunches |
+| `/effort`, `/thinking` | Thinking level: `off`, `low`, `medium`, `high` |
+| `/config` | `list`, `get <key>`, `set <key> <value>` on `~/.clis/config/llm.yaml` |
+| `/session`, `/new`, `/resume` | Current session, a new session, or resume by id |
+| `/clear` | Clear the message view |
+| `/doctor`, `/version`, `/help` | Health check, version, command list |
+| `/exit` | Quit |
 
-### Terminal notes
+`model.reasoning_effort` is the thinking switch. `model.hide_thinking` only hides the transcript.
 
-- **Starship / Oh My Posh**: shell prompts restore after you exit the TUI.
-- **Warp**: enable *Mouse and Scroll Reporting* for mouse/scroll; keyboard shortcuts work without it.
+Starship and Oh My Posh prompts come back after you leave the TUI. In Warp, turn on Mouse and Scroll Reporting for mouse and scroll. Keyboard shortcuts work without it.
 
----
-
-## 🧠 Intelligent Memory System (New Feature)
-
-### Automatic Historical Learning ⭐
-AI **automatically references** similar historical task experience:
-
-```bash
-# First time doing something
-clis -p "configure Docker container"
-# → AI learns from scratch
-
-# Second time doing something similar
-clis -p "deploy Docker service"
-# → AI automatically finds previous Docker tasks
-# → Automatically references historical experience and solutions
-```
-
-### Manual History Search
-```bash
-# Search for similar tasks
-clis memory similar "Docker configuration"
-
-# View details
-clis memory show <task_id>
-
-# View subtasks
-clis memory subtasks <task_id>
-
-# Manage memory
-clis memory list
-clis memory stats
-clis memory cleanup
-```
-
----
-
-## 📋 Commands
-
-### Core Commands
+## Commands
 
 ```bash
-# Interactive TUI
 clis
-clis --continue
-clis --resume <session_id>
-
-# Headless one-shot
 clis -p "your query"
-clis -p "your query" --verbose
-
-# Create custom skill
-clis skill create "skill-name"
-clis skill create "description" --auto  # AI-generated
-
-# List all skills
-clis skill list
-
-# View configuration
-clis config show
-
-# Check health
 clis doctor
+clis version
+clis config show
+clis config list
+clis config get <key>
+clis config set <key> <value>
+clis runtime status
+clis runtime plan
+clis runtime apply --restart
+clis skill list
+clis skill create "skill-name"
+clis memory list
+clis memory similar "query"
 ```
 
----
+`clis skill` also has `edit`, `validate`, `test`, and `install`. `clis memory` also has `show`, `stats`, and `cleanup`.
 
-## 🛠️ Available Tools (40)
+Sessions are stored under `~/.clis/sessions/`. Each session keeps a task note that is sent with later turns in that session. `clis memory` searches older task records. It does not replace the session transcript.
 
-### Filesystem (20)
-**Basic Operations** (6):
-- `list_files`, `read_file`, `write_file`, `delete_file`, `get_file_info`, `file_tree`
+## Tools
 
-**Search Functions** (3):
-- `search_files` - File content search
-- `grep` - Enhanced search (regex) ⭐
-- `codebase_search` - Semantic search ⭐
+The model sees six tools:
 
-**Code Editing** (4):
-- `edit_file` - Precise editing (diff mode) ⭐
-- `search_replace` - Batch replacement (regex) ⭐
-- `insert_code` - Line-level insertion ⭐
-- `delete_lines` - Line range deletion ⭐
+- `read_file`
+- `grep`
+- `list_files`
+- `edit_file`
+- `write_file`
+- `execute_command`
 
-**Code Analysis** (4):
-- `find_definition` - Find definitions ⭐
-- `find_references` - Find references ⭐
-- `get_symbols` - Extract symbols ⭐
-- `read_lints` - Linter integration ⭐
+Git and Docker are not separate tools. If the query mentions them, the matching skill in `skills/git.md` or `skills/docker.md` is appended, and the model uses `execute_command`. Other markdown skills can be added with `clis skill`.
 
-**Others** (3):
-- Various utility tools
+`execute_command` runs the shell command directly. The TUI does not ask for confirmation, and the blacklist / risk score in `~/.clis/config/safety.yaml` is not applied on this path. Read the command in the transcript before you rely on the result.
 
-### Git and Docker
-Built-in skills in `skills/git.md` and `skills/docker.md`. When a request mentions git or docker, the agent follows that skill and runs the commands with `execute_command`.
+## Configuration
 
-### System (5)
-- `system_info` - OS, CPU, memory
-- `check_command` - Verify command availability
-- `get_env` - Environment variables
-- `list_processes` - Running processes
-- `run_terminal_cmd` - 🆕 Execute commands (with background support)
-
-### Network (2)
-- `http_request` - HTTP requests
-- `check_port` - Port availability
-
-### General (2)
-- `execute_command` - Execute shell commands, including git and docker
-
----
-
-## 🔧 Configuration
-
-### Provider Setup
-
-**Ollama**
 ```bash
 ollama pull qwen4
 clis init --provider ollama
 ```
 
-**Strata or Unsloth**
+Strata and Unsloth:
+
 ```bash
 clis init --provider strata
 clis init --provider unsloth
-# Context changes relaunch the server only after confirmation:
-# /context 256k --restart
 ```
 
-### Context Window Configuration
-
-Edit `~/.clis/config/llm.yaml`, or run `/context 256k` in the TUI:
+Context size is in `~/.clis/config/llm.yaml`, or `/context 256k` in the TUI. A launch-scoped change relaunches the server only after `--restart`.
 
 ```yaml
 provider: ollama
@@ -280,96 +161,16 @@ model:
     desired_window: 262144
 ```
 
-## 🌟 Key Features
+Long sessions compact older history: tool output is shortened first, and older turns can be summarized when that is still over the window. `grep` and that packing use the `clis_native` extension when it is installed. `CLIS_NATIVE=0` keeps the Python path. `clis doctor` prints which one is active.
 
-### Open Skills System
-Unlike Claude Code's closed skills, CLIS uses **open, customizable Skills**:
-- 📝 Markdown format - Easy to read and edit
-- 🔧 User-definable - Create skills for any domain
-- 🤝 Community-driven - Share and collaborate
-- 🎯 Fine-grained control - Safety rules, platform compatibility
+`clis --debug` or `CLIS_TIMING=1` prints startup time and per-turn pack, model, and tool time.
 
-See `skills/` directory for examples (Docker, Git, etc.)
+## License
 
-### Enhanced Code Editing
-- **edit_file**: Precise editing with diff preview and dry-run mode
-- **grep**: Regex search with context lines
-- **read_lints**: Automatic linter integration
+Apache License 2.0. See [LICENSE](LICENSE).
 
-### Complete Git Workflow
-Full git operations from status to push, including branch management
+## Links
 
-### Background Process Support
-Run long-running tasks (dev servers, builds) in background with process management
-
-## 🛡️ Safety
-
-Three-layer protection system ensures safe command execution:
-
-1. **Blacklist Protection** - Blocks dangerous patterns
-   - Destructive commands (`rm -rf /`, `dd`, `mkfs`)
-   - System modifications without confirmation
-   - Fork bombs and malicious patterns
-
-2. **Risk Scoring (0-100)** - Automatic risk assessment
-   - **Low (0-30)**: Read-only operations - Auto-execute
-   - **Medium (31-60)**: Write operations - Require confirmation
-   - **High (61-90)**: Destructive operations - Require confirmation
-   - **Critical (91-100)**: System-level operations - Blocked
-   
-   Examples:
-   - `ls -la` → 10 (low) → Auto-execute
-   - `git add .` → 50 (medium) → Confirm
-   - `git push` → 70 (high) → Confirm
-   - `git push --force` → 95 (critical) → Blocked
-   - `rm -rf dir` → 85 (high) → Confirm
-   - `sudo apt install` → 95 (critical) → Blocked
-
-3. **User Confirmation** - Interactive approval for risky operations
-   - All high-risk tools require explicit approval
-   - Risk score and level displayed for transparency
-   - File modifications, git operations, deletions always confirmed
-
-All tools have explicit risk scores and confirmation requirements. Configure behavior in `~/.clis/config/safety.yaml`.
-
----
-
-## 📝 Changelog
-
-### v0.2.0 (2026-12-12)
-
-- **Local only** — Ollama, Strata, and Unsloth. Cloud providers are no longer called.
-- **Interactive TUI** — `clis` opens a Textual chat UI (sessions, slash commands, cancel)
-- **Headless `-p/--print`** — replaces `clis run` for scripts/CI
-- **Removed** — `clis run` as a product command (migration stub remains)
-
-### v0.1.1 (2026-04-30)
-
-- **DeepSeek V4 support** — Added `deepseek-v4-flash` and `deepseek-v4-pro` (1M context, up to 384K output); legacy model ids remain supported for backward compatibility
-- **`thinking_mode` parameter** — Explicit toggle for DeepSeek V4 Flash reasoning mode; defaults to legacy name-based detection
-- **Updated pricing** — `estimate_cost()` now uses per-model rates: V4 Flash ¥1+2 / V4 Pro ¥3+6 per million tokens
-- **PEVL default models** — All PEVL phases now default to `deepseek-v4-flash`
-- **Auto context scaling** — `ContextManager` automatically scales observation limits proportional to the model's context window (e.g., 1M window → max 60 observations vs 10 for 64K)
-
-### v0.1.0
-
-- Initial release
-
----
-
-## 🤝 Contributing
-
-Contributions are welcome! Please feel free to submit a Pull Request.
-
----
-
-## 📄 License
-
-Apache License 2.0 - see [LICENSE](LICENSE) file for details.
-
----
-
-## 🔗 Links
-
-- **Issues**: https://github.com/Geoion/clis/issues
-- **Documentation**: https://github.com/Geoion/clis#readme
+- Issues: https://github.com/Geoion/clis/issues
+- Changelog: [CHANGELOG.md](CHANGELOG.md)
+- Documentation: https://github.com/Geoion/clis#readme
