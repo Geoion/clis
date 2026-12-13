@@ -29,6 +29,20 @@ def test_status_bar_update():
     assert bar._state == "idle"
 
 
+def test_status_bar_keeps_turn_timing():
+    bar = StatusBar()
+    bar.update_status(state="idle", timing="model 1.00s · tools 0.20s · pack 0.01s")
+    assert bar._timing.startswith("model 1.00s")
+    assert "tools 0.20s" in str(bar.renderable)
+
+
+def test_format_turn_timing():
+    from clis.utils.timing import format_turn
+
+    text = format_turn(10, 2500, 300)
+    assert text == "model 2.50s · tools 0.30s · pack 0.01s"
+
+
 def test_help_lists_commands():
     text = list_help()
     assert "/session" in text
