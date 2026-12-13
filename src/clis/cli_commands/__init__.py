@@ -5,7 +5,7 @@ from clis.cli_commands.run_cli import run
 from clis.cli_commands.config_cli import config_cli
 from clis.cli_commands.runtime_cli import runtime_cli
 from clis.cli_commands.skill_cli import skill_cli
-from clis.cli_commands.system_cli import version, doctor, init
+from clis.cli_commands.system_cli import doctor, init, update, version
 
 __all__ = [
     "memory_cli",
@@ -16,4 +16,5 @@ __all__ = [
     "version",
     "doctor",
     "init",
+    "update",
 ]
