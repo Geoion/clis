@@ -29,6 +29,10 @@ def run_print(
     Returns:
         Exit code 0 on success, 1 on error
     """
+    from clis.utils.timing import log_startup, mark
+
+    mark("print_ready")
+    log_startup()
     config_manager = config_manager or ConfigManager()
     if not config_manager.config_exists():
         click.echo("Error: Configuration not found. Please run 'clis init' first.", err=True)
@@ -55,6 +59,9 @@ def run_print(
                     click.echo()
                 elif event.content:
                     click.echo(event.content)
+                timing = event.meta.get("timing")
+                if timing:
+                    click.echo(str(timing), err=True)
                 return 0
             if event.type == "error":
                 click.echo(event.content, err=True)
