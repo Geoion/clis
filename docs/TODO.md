@@ -96,7 +96,7 @@ Goal: `clis` launches Textual TUI; remove `run` / `chat`; scripts use `-p/--prin
 
 ---
 
-## Phase B — Core Slimming (planned)
+## Phase B — Core Slimming (done)
 
 - [x] One local tool loop; cloud providers and PEVL are removed
 - [x] Per-step thinking, latest reasoning only, `execute_command` in the core set, in-turn readonly repeat hint, Ollama think level and presence_penalty
@@ -105,30 +105,45 @@ Goal: `clis` launches Textual TUI; remove `run` / `chat`; scripts use `-p/--prin
 - [x] Tool loop cap is 32. A failed stop gets two reminders, and the third identical tool batch is blocked
 - [x] Qwen4 request path: stable system prefix, min_p 0, high-step 16384, cut-off tool calls are not executed
 - [x] Working memory stays across turns
-- [x] `/model`, `/runtime`, `/context` persist LLM config (arrow palette still open)
-- [ ] Richer command palette (arrows to select)
-- [ ] TUI: `@file` references; better tool card collapse
-- [ ] Evaluate non-alt-screen driver for Warp (still one product)
+- [x] `/model`, `/runtime`, `/context` persist LLM config. Typed args are enough; no arrow picker for model or runtime names
+- [x] Slash list: ↑↓ moves the highlight, Tab completes, Enter runs. `/effort` and `/config` also complete their arguments
+- [x] Tool cards start collapsed. Ctrl+O expands tool cards and shell cards together
 - [x] Removed unused `execute_query*` from `cli.py`
+- [x] Native search (`clis_native`, ripgrep crates) for `grep` and `search_files`, Python fallback when the extension is missing; gitignore and hidden paths are skipped
+- [x] Native context packing for `head_tail`, microcompact, and zero-call compact; model summary and artifact files stay in Python
+- [x] Lazy Textual import (after the config check), tool registry on the first turn, Rich imported inside memory commands
+- [x] Startup and per-turn pack/model/tool timing (`--debug` or `CLIS_TIMING=1`)
+- [x] `clis update` installs or upgrades `geoion/tap/clis` from https://github.com/Geoion/homebrew-tap; `scripts/dev-install.sh` is the local editable install plus native build
+
+Closed, not a follow-up:
+
+- `@file` injection. The model already has `read_file`. Putting file bodies in the prompt spends the local context window up front.
+- A second non-alt-screen driver for Warp. The product is one Textual app. Warp gets the mouse/scroll hint in `tui/terminal.py`.
 
 ---
 
-## Phase C — Experience Parity (planned)
+## Phase C — Experience Parity (done)
 
-- [ ] Session permission modes: `default` / `accept_edits` / `bypass` / `plan`
 - [x] Native tool calling for Ollama, Strata, and Unsloth
 - [x] Streaming token + tool progress in TUI
-- [ ] Diff-first edit confirmation
-- [ ] `tui.json` theme / keybinds
+- [x] Stream chat lines as UTF-8 (not ISO-8859-1); Chinese in TUI was mojibake
+
+Closed, not a follow-up:
+
+- Session permission modes. `Session.permission_mode` is unused. The TUI builds `SessionAgent` with `auto_approve=True`. `execute_command` does not ask, and `safety.yaml` is not on this path.
+- Diff-first confirmation. `edit_file` already returns a short unified diff after the write. A prompt before the edit would undo auto-approve.
+- `tui.json` themes and keybinds. Ctrl+T cycles `textual-ansi` / dark / light. Bindings stay in code.
 
 ---
 
-## Phase D — Ecosystem (planned)
+## Phase D — Ecosystem (closed)
 
-- [ ] MCP client
-- [ ] Simplified memory (session transcript + optional project notes)
-- [ ] Subagent / hooks
-- [ ] Optional attention / notifications
+These stay out. Phase A already excluded MCP, a permission UI, subagents, and a full `tui.json`.
+
+- MCP client. The model sees six tools. Git and Docker are skills, not servers.
+- Simplified memory. What runs is the session transcript, working memory, and one episodic task note per session. `clis memory` searches older task records. A project-notes file is not loaded. Vector search and `SubtaskManager` are not on the tool loop.
+- Subagent / hooks. The loop is one local agent. `SubtaskManager` is only reached from the memory CLI.
+- Attention / notifications. The TUI is in the foreground. There is no background-run surface to notify.
 
 ---
 
