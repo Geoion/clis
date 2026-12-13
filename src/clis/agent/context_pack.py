@@ -8,9 +8,10 @@ tiers are still over the threshold. Recent messages stay raw.
 
 from __future__ import annotations
 
+import logging
 import uuid
 from pathlib import Path
-from typing import Callable, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from clis.agent.providers.chat_types import ChatMessage, ToolCall
 from clis.config.context_budget import (
@@ -20,6 +21,8 @@ from clis.config.context_budget import (
 )
 from clis.session.models import Message
 from clis.session.transcript import head_tail
+
+logger = logging.getLogger(__name__)
 
 KEEP_RECENT_TOOL_BODIES = 3
 TOOL_STUB_CHARS = 1500
@@ -116,12 +119,100 @@ def evidence_block(tool_name: str, content: str, artifact_id: str) -> str:
     return titled_tool_block(tool_name, content, artifact_id=artifact_id, max_chars=2000)
 
 
+def _message_payload(message: Message) -> Dict[str, Any]:
+    """Fields the native packer needs. Tool-call text stays in Python."""
+    meta = message.meta or {}
+    success = meta.get("success")
+    if not isinstance(success, bool):
+        success = None
+    return {
+        "role": message.role,
+        "content": message.content,
+        "name": str(meta.get("tool") or ""),
+        "stub": bool(meta.get("stub")),
+        "path": str(meta.get("path") or ""),
+        "success": success,
+    }
+
+
+def _title(tool_name: str, artifact_id: str, success: Optional[bool], path: str) -> str:
+    title = f"[tool {tool_name}]"
+    if success is not None:
+        title += f" success={str(success).lower()}"
+    if path:
+        title += f" path={path}"
+    if artifact_id:
+        title += f" artifact={artifact_id}"
+    return title
+
+
+def _apply_micro_action(message: Message, store: ArtifactStore, action: Dict[str, Any]) -> None:
+    original = message.content
+    artifact_id = store.spill(original)
+    success = action.get("success")
+    if not isinstance(success, bool):
+        success = None
+    message.meta = dict(message.meta)
+    message.meta["artifact_id"] = artifact_id
+    message.meta["original_chars"] = len(original)
+    if action.get("recent"):
+        message.meta["capped"] = True
+    else:
+        message.meta["stub"] = True
+    tool_name = str(action.get("tool_name") or "tool")
+    path = str(action.get("path") or "")
+    message.content = f"{_title(tool_name, artifact_id, success, path)}\n{action.get('body') or ''}"
+
+
+def _apply_chat_sequence(messages: Sequence[ChatMessage], sequence: Sequence[Dict[str, Any]]) -> List[ChatMessage]:
+    out: List[ChatMessage] = []
+    for step in sequence:
+        if step.get("kind") == "copy":
+            out.append(messages[int(step["index"])])
+        else:
+            out.append(ChatMessage(role="assistant", content=str(step.get("content") or "")))
+    return out
+
+
+def _apply_message_sequence(messages: Sequence[Message], sequence: Sequence[Dict[str, Any]]) -> List[ChatMessage]:
+    out: List[ChatMessage] = []
+    for step in sequence:
+        if step.get("kind") == "copy":
+            out.extend(session_to_chat([messages[int(step["index"])]]))
+        else:
+            out.append(ChatMessage(role="assistant", content=str(step.get("content") or "")))
+    return out
+
+
 def microcompact_messages(messages: List[Message], store: ArtifactStore) -> int:
     """Cap or stub tool messages. User messages are not modified.
 
     The most recent tool results stay as titled blocks up to the quality cap.
     Older long results become short stubs. The full text is on disk either way.
     """
+    from clis.native import plan_microcompact
+
+    quality_chars = QUALITY_TOOL_TOKENS * CHARS_PER_TOKEN
+    planned = None
+    try:
+        planned = plan_microcompact(
+            [_message_payload(message) for message in messages],
+            quality_chars,
+            KEEP_RECENT_TOOL_BODIES,
+            TOOL_STUB_CHARS,
+        )
+    except Exception:
+        logger.warning("Native microcompact failed", exc_info=True)
+        planned = None
+    if planned is not None:
+        for action in planned:
+            _apply_micro_action(messages[int(action["index"])], store, action)
+        return len(planned)
+    return _microcompact_python(messages, store)
+
+
+def _microcompact_python(messages: List[Message], store: ArtifactStore) -> int:
+    """Python fallback for :func:`microcompact_messages`."""
     quality_chars = QUALITY_TOOL_TOKENS * CHARS_PER_TOKEN
     tool_indexes = [index for index, message in enumerate(messages) if message.role == "tool"]
     keep = set(tool_indexes[-KEEP_RECENT_TOOL_BODIES:])
@@ -226,6 +317,24 @@ def _user_texts(messages: Sequence[ChatMessage]) -> List[str]:
 
 def zero_call_compact(messages: List[ChatMessage], task_text: str) -> List[ChatMessage]:
     """Replace older turns with the task file and verbatim user messages."""
+    from clis.native import zero_call_compact as native_zero_call
+
+    try:
+        sequence = native_zero_call(
+            [{"role": message.role, "content": message.content} for message in messages],
+            task_text,
+            TAIL_MESSAGES,
+        )
+    except Exception:
+        logger.warning("Native zero-call compact failed", exc_info=True)
+        sequence = None
+    if sequence is not None:
+        return _apply_chat_sequence(messages, sequence)
+    return _zero_call_python(messages, task_text)
+
+
+def _zero_call_python(messages: List[ChatMessage], task_text: str) -> List[ChatMessage]:
+    """Python fallback for :func:`zero_call_compact`."""
     system = [message for message in messages if message.role == "system"]
     rest = [message for message in messages if message.role != "system"]
     if len(rest) <= TAIL_MESSAGES:
@@ -301,6 +410,51 @@ def prepare_conversation(
 
     ``session_messages`` is mutated in place when history is replaced.
     """
+    from clis.native import local_stage
+
+    stage = None
+    try:
+        stage = local_stage(
+            [_message_payload(message) for message in session_messages],
+            task_text,
+            TAIL_MESSAGES,
+            QUALITY_TOOL_TOKENS * CHARS_PER_TOKEN,
+            KEEP_RECENT_TOOL_BODIES,
+            TOOL_STUB_CHARS,
+        )
+    except Exception:
+        logger.warning("Native context pack failed", exc_info=True)
+        stage = None
+    if stage is None:
+        return _prepare_python(session_messages, actual_window, task_text, store, summarize)
+
+    for action in stage["actions"]:
+        _apply_micro_action(session_messages[int(action["index"])], store, action)
+    chat = session_to_chat(session_messages)
+    limit = compact_threshold(actual_window)
+    if estimate_messages(chat) <= limit:
+        return chat
+
+    user_texts = _user_texts(chat)
+    chat = _apply_message_sequence(session_messages, stage["sequence"])
+    if estimate_messages(chat) <= limit or summarize is None:
+        session_messages[:] = chat_to_messages(chat)
+        return chat
+
+    chat = full_compact(chat, summarize)
+    chat = _pin_user_texts(chat, user_texts)
+    session_messages[:] = chat_to_messages(chat)
+    return chat
+
+
+def _prepare_python(
+    session_messages: List[Message],
+    actual_window: int,
+    task_text: str,
+    store: ArtifactStore,
+    summarize: Optional[SUMMARIZE] = None,
+) -> List[ChatMessage]:
+    """Python fallback for :func:`prepare_conversation`."""
     microcompact_messages(session_messages, store)
     chat = session_to_chat(session_messages)
     limit = compact_threshold(actual_window)
