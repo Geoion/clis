@@ -62,3 +62,6 @@ htmlcov/
 
 # CLIS memory
 .clis_memory/
+
+# Rust extension
+native/target/
