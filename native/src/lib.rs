@@ -1,0 +1,194 @@
+//! PyO3 entry points for CLIS search and context packing.
+
+use pyo3::prelude::*;
+use pyo3::types::{PyDict, PyList};
+
+use context::{CompactStep, MicroMessage};
+
+mod context;
+mod search;
+
+#[derive(FromPyObject)]
+struct MicroIn {
+    role: String,
+    content: String,
+    name: String,
+    stub: bool,
+    path: String,
+    success: Option<bool>,
+}
+
+#[derive(FromPyObject)]
+struct RoleContent {
+    role: String,
+    content: String,
+}
+
+fn micro_from(messages: Vec<MicroIn>) -> Vec<MicroMessage> {
+    messages
+        .into_iter()
+        .map(|message| MicroMessage {
+            role: message.role,
+            content: message.content,
+            name: message.name,
+            stub: message.stub,
+            path: message.path,
+            success: message.success,
+        })
+        .collect()
+}
+
+fn sequence_to_py<'py>(py: Python<'py>, sequence: &[CompactStep]) -> PyResult<Bound<'py, PyList>> {
+    let list = PyList::empty(py);
+    for step in sequence {
+        let item = PyDict::new(py);
+        match step {
+            CompactStep::Copy(index) => {
+                item.set_item("kind", "copy")?;
+                item.set_item("index", index)?;
+            }
+            CompactStep::Summary(content) => {
+                item.set_item("kind", "summary")?;
+                item.set_item("content", content)?;
+            }
+        }
+        list.append(item)?;
+    }
+    Ok(list)
+}
+
+fn actions_to_py<'py>(
+    py: Python<'py>,
+    actions: &[context::MicroAction],
+) -> PyResult<Bound<'py, PyList>> {
+    let list = PyList::empty(py);
+    for action in actions {
+        let item = PyDict::new(py);
+        item.set_item("index", action.index)?;
+        item.set_item("recent", action.recent)?;
+        item.set_item("tool_name", &action.tool_name)?;
+        item.set_item("path", &action.path)?;
+        item.set_item("success", action.success)?;
+        item.set_item("body", &action.body)?;
+        list.append(item)?;
+    }
+    Ok(list)
+}
+
+#[pyfunction]
+#[pyo3(signature = (text, head_lines=40, tail_lines=15, max_chars=2000))]
+fn head_tail(text: &str, head_lines: usize, tail_lines: usize, max_chars: usize) -> String {
+    context::head_tail(text, head_lines, tail_lines, max_chars)
+}
+
+#[pyfunction]
+#[pyo3(signature = (pattern, path, regex=false, ignore_case=false, file_pattern="*", max_results=100, context_lines=0))]
+fn grep_search<'py>(
+    py: Python<'py>,
+    pattern: &str,
+    path: &str,
+    regex: bool,
+    ignore_case: bool,
+    file_pattern: &str,
+    max_results: usize,
+    context_lines: usize,
+) -> PyResult<Bound<'py, PyDict>> {
+    let found = search::grep_search(
+        pattern,
+        path,
+        regex,
+        ignore_case,
+        file_pattern,
+        max_results,
+        context_lines,
+    );
+    let dict = PyDict::new(py);
+    dict.set_item("fallback", found.fallback)?;
+    dict.set_item("error", found.error)?;
+    dict.set_item("files_searched", found.files_searched)?;
+    let results = PyList::empty(py);
+    for hit in found.hits {
+        let item = PyDict::new(py);
+        item.set_item("file", hit.file)?;
+        item.set_item("line", hit.line)?;
+        item.set_item("content", hit.content)?;
+        let before = PyList::empty(py);
+        for (line, content) in hit.context_before {
+            before.append((line, content))?;
+        }
+        let after = PyList::empty(py);
+        for (line, content) in hit.context_after {
+            after.append((line, content))?;
+        }
+        item.set_item("context_before", before)?;
+        item.set_item("context_after", after)?;
+        results.append(item)?;
+    }
+    dict.set_item("results", results)?;
+    Ok(dict)
+}
+
+#[pyfunction]
+fn plan_microcompact<'py>(
+    py: Python<'py>,
+    messages: Vec<MicroIn>,
+    quality_chars: usize,
+    keep_recent: usize,
+    tool_stub_chars: usize,
+) -> PyResult<Bound<'py, PyList>> {
+    let planned = context::plan_microcompact(
+        &micro_from(messages),
+        quality_chars,
+        keep_recent,
+        tool_stub_chars,
+    );
+    actions_to_py(py, &planned)
+}
+
+#[pyfunction]
+fn zero_call_compact<'py>(
+    py: Python<'py>,
+    messages: Vec<RoleContent>,
+    task_text: &str,
+    tail_messages: usize,
+) -> PyResult<Bound<'py, PyList>> {
+    let pairs: Vec<(String, String)> = messages
+        .into_iter()
+        .map(|message| (message.role, message.content))
+        .collect();
+    let sequence = context::compact_sequence(&pairs, task_text, tail_messages);
+    sequence_to_py(py, &sequence)
+}
+
+#[pyfunction]
+fn local_stage<'py>(
+    py: Python<'py>,
+    messages: Vec<MicroIn>,
+    task_text: &str,
+    tail_messages: usize,
+    quality_chars: usize,
+    keep_recent: usize,
+    tool_stub_chars: usize,
+) -> PyResult<Bound<'py, PyDict>> {
+    let stored = micro_from(messages);
+    let actions = context::plan_microcompact(&stored, quality_chars, keep_recent, tool_stub_chars);
+    let pairs: Vec<(String, String)> = stored
+        .iter()
+        .map(|message| (message.role.clone(), message.content.clone()))
+        .collect();
+    let sequence = context::compact_sequence(&pairs, task_text, tail_messages);
+    let dict = PyDict::new(py);
+    dict.set_item("actions", actions_to_py(py, &actions)?)?;
+    dict.set_item("sequence", sequence_to_py(py, &sequence)?)?;
+    Ok(dict)
+}
+
+#[pymodule]
+fn clis_native(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_function(wrap_pyfunction!(head_tail, module)?)?;
+    module.add_function(wrap_pyfunction!(grep_search, module)?)?;
+    module.add_function(wrap_pyfunction!(plan_microcompact, module)?)?;
+    module.add_function(wrap_pyfunction!(zero_call_compact, module)?)?;
+    module.add_function(wrap_pyfunction!(local_stage, module)?)?;
+    Ok(())
+}
