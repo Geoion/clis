@@ -18,6 +18,7 @@ import click
 
 from clis import __version__
 from clis.config import ConfigManager
+from clis.utils.timing import enable, log_startup, mark
 
 
 @click.group(invoke_without_command=True)
@@ -73,20 +74,29 @@ def main(
     ctx.obj["verbose"] = verbose
     ctx.obj["minimal"] = minimal
     ctx.obj["debug"] = debug
+    if debug:
+        enable()
+    mark("cli_ready")
 
     if ctx.invoked_subcommand is not None:
         return
 
-    # Headless one-shot
+    # Headless one-shot. Textual stays unimported.
     if print_query is not None:
         from clis.tui.print_runner import run_print
 
         code = run_print(print_query, verbose=verbose or debug)
         sys.exit(code)
 
-    # Interactive TUI
+    # Config before Textual, so a missing setup exits without loading the UI.
+    config_manager = ConfigManager()
+    if not config_manager.config_exists():
+        mark("config_missing")
+        log_startup()
+        click.echo("Warning: Configuration not found. Please run 'clis init' first.", err=True)
+        sys.exit(1)
+
     from clis.session.manager import SessionManager
-    from clis.tui import launch_tui
 
     session_manager = SessionManager()
     session = None
@@ -99,10 +109,7 @@ def main(
     elif continue_session:
         session = session_manager.continue_latest()
 
-    config_manager = ConfigManager()
-    if not config_manager.config_exists():
-        click.echo("Warning: Configuration not found. Please run 'clis init' first.", err=True)
-        sys.exit(1)
+    from clis.tui import launch_tui
 
     launch_tui(session=session, config_manager=config_manager)
 
@@ -117,6 +124,7 @@ from clis.cli_commands import (
     version,
     doctor,
     init,
+    update,
 )
 
 # Register admin commands (run is a migration stub only)
@@ -128,6 +136,7 @@ main.add_command(skill_cli)     # clis skill
 main.add_command(version)       # clis version
 main.add_command(doctor)        # clis doctor
 main.add_command(init)          # clis init
+main.add_command(update)        # clis update (Homebrew)
 
 
 # Note: version, init, doctor commands are now in system_cli.py
