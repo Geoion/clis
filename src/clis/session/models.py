@@ -2,7 +2,7 @@
 Session data models for multi-turn conversations.
 
 Persisted by SessionStore under ``~/.clis/sessions/<id>.json``.
-``permission_mode`` is reserved for Phase C (default / accept_edits / …).
+``permission_mode`` is unused. Turns run with auto-approve.
 """
 
 from __future__ import annotations
