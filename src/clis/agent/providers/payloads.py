@@ -13,6 +13,23 @@ from typing import Any, Dict, List, Optional
 from clis.agent.providers.chat_types import ChatMessage, ChatResult, ToolCall
 
 
+def decode_utf8_line(line: Any) -> str:
+    """Decode one HTTP stream line as UTF-8.
+
+    ``requests.iter_lines(decode_unicode=True)`` uses ``Response.encoding``.
+    Servers that omit charset (common for ``text/event-stream``) fall back to
+    ISO-8859-1, so Chinese UTF-8 becomes mojibake. Pass the raw bytes from
+    ``iter_lines()`` instead.
+    """
+    if line is None:
+        return ""
+    if isinstance(line, bytes):
+        return line.decode("utf-8")
+    if isinstance(line, str):
+        return line
+    return str(line)
+
+
 def _arguments(raw: Any) -> Dict[str, Any]:
     if isinstance(raw, dict):
         return raw
