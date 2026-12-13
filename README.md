@@ -6,7 +6,7 @@ Local coding agent for Ollama, Strata, and Unsloth.
 [![License](https://img.shields.io/badge/license-Apache%202.0-green)](LICENSE)
 [![Version](https://img.shields.io/badge/version-0.2.0-orange)](CHANGELOG.md)
 
-Cloud APIs stay with Pi and Oh My Pi. CLIS talks only to a local model on this machine.
+CLIS runs against a local LLM on this machine: Ollama, Strata, or Unsloth.
 
 `clis` opens a Textual TUI. `clis -p "query"` runs one headless turn for scripts. `--resume` and `--continue` reopen a session. Git and Docker are markdown skills; the model runs them with a shell command.
 
