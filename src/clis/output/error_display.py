@@ -49,7 +49,7 @@ class ErrorDisplay:
         if show_help:
             content += f"\n[dim]📚 Get Help:[/dim]\n"
             content += f"   • Run diagnostics: [cyan]clis doctor[/cyan]\n"
-            content += f"   • View documentation: [cyan]https://github.com/eskiyin/clis[/cyan]\n"
+            content += f"   • View documentation: [cyan]https://github.com/Geoion/clis[/cyan]\n"
             content += f"   • View logs: [dim]~/.clis/logs/clis.log[/dim]\n"
         
         # Display panel
