@@ -2,7 +2,7 @@
 Terminal appearance helpers for transparent / light-dark adaptive TUI.
 
 Default theme is ``textual-ansi`` so the terminal's own background (including
-transparency in Warp/iTerm) shows through. Ctrl+T in the app cycles
+transparency in Warp/iTerm) shows through. Alt+T in the app cycles
 ansi → dark → light.
 """
 

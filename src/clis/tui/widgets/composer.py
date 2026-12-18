@@ -24,7 +24,14 @@ from textual.reactive import reactive
 from textual.timer import Timer
 from textual.widgets import Static, TextArea
 
-from clis.tui.commands import SlashCompletion, search_slash
+from clis.tui.commands import (
+    SlashCompletion,
+    SlashContext,
+    SlashMenu,
+    highlight_index,
+    menu_footer,
+    search_slash,
+)
 
 InputMode = Literal["shell", "agent", "command"]
 
@@ -53,7 +60,7 @@ class ComposerInput(TextArea):
         Binding("alt+enter", "composer_newline", "Newline", show=False, priority=True),
         Binding("ctrl+j", "composer_newline", "Newline", show=False, priority=True),
         Binding("escape", "composer_escape", "Cancel", show=False, priority=True),
-        Binding("ctrl+c", "composer_interrupt", "Quit", show=False, priority=True),
+        Binding("ctrl+c", "composer_interrupt", "Clear or quit", show=False, priority=True),
         # Warp-style: → accepts same-line ghost when at end of buffer
         Binding("right", "composer_right", "Accept ghost", show=False, priority=True),
     ]
@@ -65,7 +72,7 @@ class ComposerInput(TextArea):
         """Ask App to cancel turn / clear / leave command mode."""
 
     class InterruptRequest(Message):
-        """Ask App to quit (Ctrl+C)."""
+        """Ctrl+C: App clears a draft, or quits when the draft is already empty."""
 
     class RightRequest(Message):
         """Right arrow — Composer accepts ghost or moves cursor."""
@@ -215,11 +222,21 @@ class Composer(Vertical):
             visible: bool = False,
             index: int = 0,
             lines: Optional[list] = None,
+            live: str = "",
+            title: str = "",
+            question: str = "",
+            footer: str = "",
+            option_lines: Optional[list] = None,
         ) -> None:
             self.query = query
             self.visible = visible
             self.index = index
             self.lines = lines
+            self.live = live
+            self.title = title
+            self.question = question
+            self.footer = footer
+            self.option_lines = option_lines
             super().__init__()
 
     def __init__(self, **kwargs):
@@ -231,13 +248,17 @@ class Composer(Vertical):
         self._ghost_full: Optional[str] = None
         # Working directory for path completions (App may update)
         self.shell_cwd: str = os.getcwd()
-        # Slash-command menu. Open while the draft is a single line starting with /
-        # and the command name has no argument yet.
+        # Slash palette. Open while the draft is a single line starting with /.
+        self._slash_context = SlashContext()
+        self._slash_menu: Optional[SlashMenu] = None
         self._slash_matches: list[SlashCompletion] = []
         self._slash_index = 0
+        self._slash_missing = False
         self._slash_open = False
-        self._slash_hidden = False
         self._slash_token_seen: Optional[str] = None
+        self._slash_custom = False
+        self._slash_custom_prefix = ""
+        self._slash_custom_hint = ""
 
     def compose(self) -> ComposeResult:
         yield Static("/ for commands", id="composer-placeholder")
@@ -309,18 +330,43 @@ class Composer(Vertical):
     def focus_input(self) -> None:
         self.input.focus()
 
+    @property
+    def slash_context(self) -> SlashContext:
+        return self._slash_context
+
+    @property
+    def slash_open(self) -> bool:
+        return self._slash_open
+
+    def set_slash_context(self, ctx: SlashContext) -> None:
+        """Replace the catalog context and repaint the open palette."""
+        self._slash_context = ctx
+        if self._slash_open:
+            self._refresh_slash_menu(reset_index=False)
+
+    def update_slash_live(self, **changes: object) -> None:
+        """Update live catalog fields without moving the highlight to the top."""
+        for key, value in changes.items():
+            setattr(self._slash_context, key, value)
+        if self._slash_open:
+            self._refresh_slash_menu(reset_index=False)
+
     def clear_input(self) -> None:
+        self._slash_custom = False
+        self._slash_custom_prefix = ""
+        self._slash_custom_hint = ""
+        self._slash_missing = False
         self.input.load_text("")
         self.clear_shell_ghost()
         self._sync_placeholder()
-        self._slash_hidden = False
         self._slash_token_seen = None
         self._slash_open = False
         self._slash_matches = []
+        self._slash_menu = None
         if self.mode == "command":
             self.post_message(self.CommandQueryChanged("", visible=True))
         else:
-            self.post_message(self.CommandQueryChanged("", visible=False))
+            self.post_message(self.CommandQueryChanged("", visible=False, live=""))
 
     def _sync_placeholder(self) -> None:
         ph = self.query_one("#composer-placeholder", Static)
@@ -419,26 +465,23 @@ class Composer(Vertical):
         event.stop()
         if self.busy:
             return
-        text = self.input.text.strip()
-        if self._slash_open and self._slash_matches:
-            text = self._slash_matches[self._slash_index].text
-        if not text and self.mode != "command":
+        if self.mode != "command" and (self._slash_open or self._slash_custom):
+            self._submit_slash()
             return
-        # Empty submit in command mode defaults to help
+        text = self.input.text.strip()
         if self.mode == "command" and not text:
             text = "help"
-        self.clear_shell_ghost()
-        self.post_message(self.Submitted(text, self.mode))
-        self.clear_input()
+        if not text:
+            return
+        self._emit_submit(text)
 
     def on_composer_input_escape_request(self, event: ComposerInput.EscapeRequest) -> None:
         event.stop()
         if self._ghost_full:
             self.clear_shell_ghost()
             return
-        if self._slash_open:
-            self._slash_hidden = True
-            self._refresh_slash_menu(reset_index=False)
+        if self._slash_open or self._slash_custom:
+            self._pop_slash()
             return
         self.post_message(self.CancelRequested())
 
@@ -477,46 +520,179 @@ class Composer(Vertical):
 
     def _on_agent_text_changed(self) -> None:
         token = self._slash_query()
+        if token is None:
+            self._slash_custom = False
+            self._refresh_slash_menu(reset_index=True)
+            return
+        if self._slash_custom:
+            self._refresh_slash_menu(reset_index=False)
+            return
         reset = token != self._slash_token_seen
-        if reset:
-            self._slash_hidden = False
         self._refresh_slash_menu(reset_index=reset)
 
     def _refresh_slash_menu(self, *, reset_index: bool) -> None:
         token = self._slash_query()
         if token is None:
-            self._slash_hidden = False
             self._slash_open = False
             self._slash_matches = []
             self._slash_index = 0
+            self._slash_missing = False
             self._slash_token_seen = None
-            self.post_message(self.CommandQueryChanged("", visible=False))
+            self._slash_menu = None
+            self.post_message(self.CommandQueryChanged("", visible=False, live=""))
             return
-        if self._slash_hidden:
-            self._slash_open = False
+        if self._slash_custom:
+            menu = self._custom_menu(token)
             self._slash_matches = []
+            self._slash_index = 0
+            self._slash_missing = False
+            self._slash_menu = menu
             self._slash_token_seen = token
-            self.post_message(self.CommandQueryChanged("", visible=False))
+            self._slash_open = True
+            self._publish_menu(token, menu)
             return
+        previous_name = None
+        previous_index = self._slash_index
+        if not reset_index and self._slash_matches:
+            previous_name = self._slash_matches[
+                min(self._slash_index, len(self._slash_matches) - 1)
+            ].name
+        menu = search_slash(token, self._slash_context)
         if reset_index:
             self._slash_index = 0
-        matches = search_slash(token)
-        self._slash_matches = matches
-        if matches:
-            self._slash_index %= len(matches)
+            self._slash_missing = False
         else:
-            self._slash_index = 0
+            self._slash_index, self._slash_missing = highlight_index(
+                menu.rows, previous_name, previous_index
+            )
+        self._slash_matches = menu.rows
+        self._slash_menu = menu
         self._slash_token_seen = token
         self._slash_open = True
-        lines = []
-        for index, item in enumerate(matches):
+        self._publish_menu(token, menu)
+
+    def _custom_menu(self, token: str) -> SlashMenu:
+        base = search_slash(self._slash_custom_prefix or token, self._slash_context)
+        return SlashMenu(
+            title=base.title,
+            question=self._slash_custom_hint or "Type a value",
+            live=base.live,
+            custom=True,
+        )
+
+    def _publish_menu(self, token: str, menu: SlashMenu) -> None:
+        row = None
+        if menu.rows and 0 <= self._slash_index < len(menu.rows):
+            row = menu.rows[self._slash_index]
+        footer = menu_footer(menu, row, missing=self._slash_missing)
+        lines: list[str] = []
+        for index, item in enumerate(menu.rows):
             mark = "›" if index == self._slash_index else " "
             lines.append(f"{mark} {item.label:<28} {item.description}")
-        if not lines:
-            lines.append(f"No commands matching {token!r}")
+        if not lines and not menu.footer_override and not menu.custom:
+            lines.append("  No matching option")
         self.post_message(
-            self.CommandQueryChanged(token, visible=True, index=self._slash_index, lines=lines)
+            self.CommandQueryChanged(
+                token,
+                visible=True,
+                index=self._slash_index,
+                lines=lines,
+                live=menu.live,
+                title=menu.title,
+                question=menu.question,
+                footer=footer,
+                option_lines=lines,
+            )
         )
+
+    def _submit_slash(self) -> None:
+        """Enter selects the highlighted option, or submits a custom value."""
+        if self._slash_custom:
+            text = self.input.text.strip()
+            prefix = self._slash_custom_prefix.strip()
+            if not text or text == prefix or not text.startswith(prefix):
+                return
+            self._emit_submit(text)
+            return
+        if not self._slash_matches:
+            return
+        row = self._slash_matches[self._slash_index]
+        if row.action == "other":
+            self._enter_custom(row)
+            return
+        if row.action == "drill":
+            self._drill(row)
+            return
+        if not row.text.strip():
+            return
+        self._emit_submit(row.text)
+
+    def _emit_submit(self, text: str) -> None:
+        self._slash_custom = False
+        self.clear_shell_ghost()
+        self.post_message(self.Submitted(text.strip(), self.mode))
+        self.clear_input()
+
+    def _enter_custom(self, row: SlashCompletion) -> None:
+        prefix = self._completed_prefix()
+        self._slash_custom = True
+        self._slash_custom_prefix = prefix
+        self._slash_custom_hint = row.description or "Type a value"
+        self._set_text(prefix)
+
+    def _drill(self, row: SlashCompletion) -> None:
+        text = row.text
+        if not text.endswith(" "):
+            text += " "
+        self._slash_custom = False
+        self._set_text(text)
+
+    def _fill(self, text: str) -> None:
+        self._slash_custom = False
+        self._set_text(text)
+
+    def _set_text(self, text: str) -> None:
+        changed = self.input.text != text
+        self.input.load_text(text)
+        try:
+            self.input.cursor_location = (0, len(text))
+        except Exception:
+            pass
+        self._sync_placeholder()
+        if not changed:
+            self._refresh_slash_menu(reset_index=False)
+
+    def _completed_prefix(self) -> str:
+        """Draft with the incomplete token removed and a trailing space."""
+        text = self.input.text
+        if text.endswith((" ", "\t")):
+            return text if text.endswith(" ") else text.rstrip() + " "
+        stripped = text.rstrip()
+        if " " not in stripped:
+            return stripped + " "
+        head, _rest = stripped.rsplit(" ", 1)
+        return head + " "
+
+    def _pop_slash(self) -> None:
+        """Esc leaves custom entry, or deletes the last token."""
+        if self._slash_custom:
+            self._slash_custom = False
+            self._set_text(self._slash_custom_prefix or "/")
+            return
+        text = self.input.text
+        if not text.startswith("/"):
+            self.post_message(self.CancelRequested())
+            return
+        trailing = text.endswith((" ", "\t"))
+        stripped = text.rstrip()
+        if not trailing and " " not in stripped:
+            self.clear_input()
+            return
+        if " " not in stripped:
+            self._set_text("/")
+            return
+        head = stripped.rsplit(" ", 1)[0]
+        self._set_text(head + " ")
 
     def move_slash(self, delta: int) -> bool:
         """Move the highlight. Returns False when the list is closed."""
@@ -527,20 +703,17 @@ class Composer(Vertical):
         return True
 
     def complete_slash(self) -> bool:
-        """Fill the highlighted command. A second Tab adds a space for arguments."""
-        if not self._slash_open or not self._slash_matches:
+        """Tab fills a value, or opens the next level for a parent row."""
+        if self.busy or not self._slash_open or self._slash_custom or not self._slash_matches:
             return False
-        cmd = self._slash_matches[self._slash_index]
-        completed = cmd.text
-        if self.input.text == completed and " " not in completed:
-            completed += " "
-        self._slash_hidden = False
-        self.input.load_text(completed)
-        try:
-            self.input.cursor_location = (0, len(completed))
-        except Exception:
-            pass
-        self._sync_placeholder()
+        row = self._slash_matches[self._slash_index]
+        if row.action == "other":
+            self._enter_custom(row)
+            return True
+        if row.action == "drill":
+            self._drill(row)
+            return True
+        self._fill(row.text)
         return True
 
     def on_composer_input_right_request(self, event: ComposerInput.RightRequest) -> None:

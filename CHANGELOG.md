@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.1 (2026-12-19)
+
+- Slash commands open nested options. `/model` and `/runtime` refresh while the list stays open. `/model`, `/context`, `/kv`, and `/port` can relaunch Strata or Unsloth.
+- Keys: Ctrl+C clears the draft, then quits. Ctrl+D quits. Ctrl+T hides thinking. Shift+Tab cycles effort. Alt+T cycles the theme. PageUp and PageDown scroll the transcript.
+- Reasoning effort stays at the configured level for a whole turn, so Qwen does not rewrite the prompt start between tool steps. Strata pins the tool prefix. Later steps no longer rewrite the first user message or drop older thinking traces.
+
 ## 0.2.0 (2026-12-12)
 
 - Local models only: Ollama, Strata, and Unsloth. Cloud providers are no longer called.

@@ -26,7 +26,8 @@ WELCOME_STEPS = len(_LETTERS) + 1
 _HINTS = (
     "[dim]Enter[/] send      [dim]Alt+Enter[/] newline",
     "[dim]/[/] commands      [dim]↑↓[/] move      [dim]Tab[/] complete",
-    "[dim]Esc[/] cancel      [dim]Ctrl+C[/] quit      [dim]Ctrl+T[/] theme",
+    "[dim]Esc[/] cancel      [dim]Ctrl+C[/] clear      [dim]Ctrl+D[/] quit",
+    "[dim]Ctrl+T[/] thinking      [dim]Shift+Tab[/] effort      [dim]Alt+T[/] theme",
 )
 
 

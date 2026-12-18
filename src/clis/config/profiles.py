@@ -80,10 +80,13 @@ def resolve_actual_window(config: LLMConfig, probed: int | None = None) -> int:
 def step_max_tokens(configured: str, step_index: int) -> int:
     """Generation cap for one agent step.
 
-    High and medium thinking need the reserved output budget so a tool call
-    is not cut off. Later low steps stay on the shorter cap.
+    The first high or medium step keeps the reserved output budget so a tool
+    call is not cut off. Later steps use the shorter cap. The effort string
+    itself stays put; see ``step_reasoning_effort``.
     """
-    effort = step_reasoning_effort(configured, step_index)
+    effort = step_reasoning_effort(configured, 0)
+    if step_index > 0 and effort in ("high", "medium"):
+        effort = "low"
     budget = RESERVED_OUTPUT_TOKENS if effort in ("high", "medium") else LOCAL_AGENT_MAX_TOKENS
     return min(LOCAL_AGENT_MAX_TOKENS_CAP, budget)
 
@@ -123,17 +126,19 @@ def thinking_level_label(effort: str) -> str:
 
 
 def step_reasoning_effort(configured: str, step_index: int) -> str:
-    """Effort for one model call in a turn.
+    """Effort sent on every model call in a turn.
 
-    The first call keeps the configured level so the model can plan.
-    Later tool steps drop to low. ``none`` stays off for the whole turn.
+    The level stays at the configured value. Qwen's chat template writes
+    ``Reasoning effort is set to {effort}.`` into the first system line, so a
+    later drop to low changes the start of the prompt. The runtime then
+    cannot reuse the conversation cache and the next thinking token waits on
+    a full read. ``step_index`` remains so callers do not change.
     """
-    effort = configured or "high"
+    del step_index
+    effort = (configured or "high").strip().lower()
     if effort not in ("none", "low", "medium", "high"):
         effort = "high"
-    if effort == "none" or step_index <= 0:
-        return effort
-    return "low"
+    return effort
 
 
 def ollama_think_value(effort: str) -> Any:

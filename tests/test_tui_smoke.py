@@ -46,7 +46,8 @@ def test_format_turn_timing():
 def test_help_lists_commands():
     text = list_help()
     assert "/session" in text
-    assert "Enter send" in text
+    assert "Enter opens the next option or runs" in text
+    assert "Choose other" in text
     assert "Type /" in text
 
 
@@ -86,14 +87,90 @@ def test_tool_card_matches_omp_fallback():
 
 
 def test_slash_completes_effort_and_config():
+    from clis.tui.commands import SlashContext, menu_footer
+
     effort = search_slash("/effort ")
-    assert [item.name for item in effort] == ["off", "low", "medium", "high"]
-    assert search_slash("/thinking h")[0].text == "/thinking high"
+    assert [item.name for item in effort.rows] == ["off", "low", "medium", "high"]
+    assert effort.question == "Choose a thinking level"
+    assert "Enter apply" in menu_footer(effort, effort.rows[0])
+    assert search_slash("/thinking h").rows[0].text == "/thinking high"
     keys = search_slash("/config set ")
-    assert any(item.name == "model.reasoning_effort" for item in keys)
-    assert any(item.name == "model.hide_thinking" for item in keys)
+    assert any(item.name == "model.reasoning_effort" for item in keys.rows)
+    assert any(item.name == "model.hide_thinking" for item in keys.rows)
+    assert "Choose a setting" in keys.question
     values = search_slash("/config set model.hide_thinking ")
-    assert [item.name for item in values] == ["true", "false"]
+    assert [item.name for item in values.rows] == ["true", "false"]
+    commands = search_slash("/")
+    effort_row = next(row for row in commands.rows if row.name == "effort")
+    assert "Enter next" in menu_footer(commands, effort_row)
+
+
+def test_slash_options_cover_ports_context_and_restart():
+    from clis.tui.commands import OTHER_NAME, SlashContext
+
+    ports = search_slash("/port ")
+    assert [item.name for item in ports.rows[:3]] == ["11434", "8080", "8000"]
+    assert ports.rows[-1].name == OTHER_NAME
+    assert ports.rows[-1].label == "other"
+    current = search_slash("/port ", SlashContext(port="9000"))
+    assert any(item.name == "9000" and "current" in item.description for item in current.rows)
+
+    ollama = search_slash("/context ", SlashContext(provider="ollama", context="256k"))
+    assert ollama.rows[0].action == "run"
+    assert any("current" in item.description for item in ollama.rows if item.name == "256k")
+    strata = search_slash("/context 256k ", SlashContext(provider="strata"))
+    assert [item.name for item in strata.rows] == ["save", "--restart"]
+    assert strata.rows[1].text == "/context 256k --restart"
+    assert strata.question == "Save the setting, or relaunch the server"
+
+    kv = search_slash("/kv ", SlashContext(provider="ollama"))
+    assert "Only strata uses this" in kv.question
+    assert [item.name for item in search_slash("/zzz").rows] == []
+
+
+def test_slash_live_catalog_and_probe_merge():
+    from clis.tui.commands import (
+        SlashContext,
+        highlight_index,
+        live_catalog_kind,
+        merge_model_probe,
+    )
+
+    assert live_catalog_kind("/model ") == "models"
+    assert live_catalog_kind("/model") == ""
+    assert live_catalog_kind("/runtime ol") == "runtime"
+    assert live_catalog_kind("/config set model.name ") == "models"
+    assert live_catalog_kind("/config set provider ") == "runtime"
+    assert live_catalog_kind("/resume ") == "sessions"
+    assert live_catalog_kind("/effort ") == ""
+
+    listed = search_slash(
+        "/model ",
+        SlashContext(models=("alpha", "beta"), models_state="ready", model="beta"),
+    )
+    index, missing = highlight_index(listed.rows, "beta", 0)
+    assert not missing and listed.rows[index].name == "beta"
+    grown = search_slash(
+        "/model ",
+        SlashContext(models=("alpha", "beta", "gamma"), models_state="ready", model="beta"),
+    )
+    index, missing = highlight_index(grown.rows, "beta", index)
+    assert not missing and grown.rows[index].name == "beta"
+
+    kept, state, note = merge_model_probe(("alpha", "beta"), ok=False, running=False, models=[])
+    assert kept == ("alpha", "beta")
+    assert state == "error"
+    assert "last list" in note
+    failed = search_slash(
+        "/model ",
+        SlashContext(models=kept, models_state=state, refresh_note=note, model="beta"),
+    )
+    assert [item.name for item in failed.rows if item.action != "other"] == ["alpha", "beta"]
+    assert "last list" in failed.question
+
+    empty = search_slash("/resume ", SlashContext(sessions_loaded=True))
+    assert empty.question == "No saved sessions"
+    assert empty.footer_override == "Esc back"
 
 
 def test_welcome_mark_draws_then_rests():
@@ -133,11 +210,12 @@ def test_collect_context_tags(tmp_path):
     assert all(t.value for t in tags)
 
 
-def test_slash_opens_command_list():
-    """Typing / lists commands; Tab completes; Enter runs one without a model turn."""
+def test_slash_opens_command_list(tmp_path):
+    """Typing / lists commands. Enter drills, runs a leaf, and ignores an unknown name."""
+    from clis.config import ConfigManager
 
     async def _t():
-        app = ClisApp()
+        app = ClisApp(config_manager=ConfigManager(tmp_path))
         async with app.run_test() as pilot:
             composer = app.query_one("#composer")
             suggest = app.query_one("#command-suggest")
@@ -149,36 +227,125 @@ def test_slash_opens_command_list():
             assert composer._slash_open
             assert suggest.has_class("-visible")
             assert composer._slash_matches[0].name == "help"
+            footer = str(suggest.query_one("#suggest-footer").render())
+            assert "Enter apply" in footer
 
             await pilot.press("down")
             await pilot.pause()
             assert composer._slash_index == 1
-            highlighted = composer._slash_matches[1].name
-
+            assert composer._slash_matches[1].name == "effort"
             await pilot.press("tab")
             await pilot.pause()
-            assert composer.input.text == f"/{highlighted}"
+            assert composer.input.text == "/effort "
+            assert [item.name for item in composer._slash_matches] == [
+                "off",
+                "low",
+                "medium",
+                "high",
+            ]
+            title = str(suggest.query_one("#suggest-title").render())
+            assert "Choose a thinking level" in title
 
-            composer.clear_input()
-            await pilot.pause()
-            for key in ("/", "v", "e", "r", "s", "i", "o", "n"):
-                await pilot.press(key)
-            await pilot.pause()
-            assert composer._slash_matches[0].name == "version"
-            await pilot.press("enter")
+            await pilot.press("h", "enter")
             await pilot.pause()
             assert not app._turn_active
             assert composer.input.text == ""
             blob = "\n".join(str(child.render()) for child in app.query_one("#messages").children)
-            assert __version__ in blob
+            assert "Thinking" in blob
 
             for key in ("/", "z", "z", "z"):
                 await pilot.press(key)
             await pilot.press("enter")
             await pilot.pause()
+            assert composer.input.text == "/zzz"
             assert not app._turn_active
+            footer = str(suggest.query_one("#suggest-footer").render())
+            assert "No matching option" in footer
+
+            await pilot.press("escape")
+            await pilot.pause()
+            for key in ("/", "v", "e", "r", "s", "i", "o", "n", "enter"):
+                await pilot.press(key)
+            await pilot.pause()
+            assert composer.input.text == ""
             blob = "\n".join(str(child.render()) for child in app.query_one("#messages").children)
-            assert "Unknown command" in blob
+            assert __version__ in blob
+
+    asyncio.run(_t())
+
+
+def test_slash_escape_other_and_catalog_refresh(tmp_path):
+    """Esc steps back, other accepts a typed value, and a refresh keeps the highlight."""
+    from clis.config import ConfigManager
+
+    async def _t():
+        app = ClisApp(config_manager=ConfigManager(tmp_path))
+        async with app.run_test() as pilot:
+            composer = app.query_one("#composer")
+            suggest = app.query_one("#command-suggest")
+            composer.focus_input()
+            await pilot.pause()
+            for key in ("/", "c", "o", "n", "f", "i", "g", "enter", "s", "e", "t", "enter"):
+                await pilot.press(key)
+            await pilot.pause()
+            assert composer.input.text == "/config set "
+            assert any(item.name == "model.name" for item in composer._slash_matches)
+            await pilot.press("escape")
+            await pilot.pause()
+            assert composer.input.text == "/config "
+            await pilot.press("escape")
+            await pilot.pause()
+            assert composer.input.text == "/"
+            await pilot.press("escape")
+            await pilot.pause()
+            assert composer.input.text == ""
+
+            for key in ("/", "p", "o", "r", "t", "space", "o", "t", "h", "e", "r", "enter"):
+                await pilot.press(key)
+            await pilot.pause()
+            assert composer.input.text == "/port "
+            assert composer._slash_custom
+            footer = str(suggest.query_one("#suggest-footer").render())
+            assert "Type a value" in footer
+            for key in ("9", "0", "0", "1", "enter"):
+                await pilot.press(key)
+            await pilot.pause()
+            assert composer.input.text == ""
+            blob = "\n".join(str(child.render()) for child in app.query_one("#messages").children)
+            assert "9001" in blob
+
+            for key in ("/", "m", "o", "d", "e", "l", "space"):
+                await pilot.press(key)
+            await pilot.pause()
+            app._stop_live_refresh()
+            composer.update_slash_live(
+                models=("alpha", "beta"),
+                model="",
+                models_state="ready",
+                refresh_note="Updated just now",
+            )
+            await pilot.pause()
+            await pilot.press("down")
+            await pilot.pause()
+            assert composer._slash_matches[composer._slash_index].name == "beta"
+            composer.update_slash_live(
+                models=("alpha", "beta", "gamma"),
+                models_state="ready",
+                refresh_note="Updated just now",
+            )
+            await pilot.pause()
+            assert composer._slash_matches[composer._slash_index].name == "beta"
+            composer.update_slash_live(
+                models=("alpha", "gamma"),
+                models_state="error",
+                refresh_note="Server not running · showing the last list",
+            )
+            await pilot.pause()
+            names = [item.name for item in composer._slash_matches if item.action != "other"]
+            assert names == ["alpha", "gamma"]
+            assert composer._slash_missing
+            footer = str(suggest.query_one("#suggest-footer").render())
+            assert "no longer listed" in footer
 
     asyncio.run(_t())
 
@@ -198,7 +365,7 @@ def test_composer_stays_on_agent():
 
 
 def test_composer_key_bindings():
-    """Esc clears the agent input and Ctrl+C quits."""
+    """Esc or Ctrl+C clears a draft. Ctrl+C quits only on the next press when empty."""
 
     async def _t():
         app = ClisApp()
@@ -207,12 +374,14 @@ def test_composer_key_bindings():
             composer.focus_input()
             await pilot.pause()
             await pilot.press("a", "b")
-            await pilot.press("escape")
+            await pilot.press("ctrl+c")
             await pilot.pause()
-            if composer.input.text.strip():
-                await pilot.press("escape")
-                await pilot.pause()
-            assert composer.input.text.strip() == ""
+            assert app.is_running
+            assert composer.input.text == ""
+
+            await pilot.press("ctrl+c")
+            await pilot.pause()
+            assert app.is_running
 
             await pilot.press("ctrl+c")
             await pilot.pause()

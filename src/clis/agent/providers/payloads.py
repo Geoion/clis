@@ -142,6 +142,44 @@ def openai_messages(messages: List[ChatMessage]) -> List[Dict[str, Any]]:
     return payload
 
 
+# A stable first character of the first user message. Strata checkpoints a
+# shared prefix only when the boundary sits before the text that changes.
+_STRATA_PREFIX_MARK = "\n"
+
+
+def apply_strata_prefix(
+    messages: List[ChatMessage],
+) -> tuple[List[ChatMessage], Optional[Dict[str, int]]]:
+    """Pin the tool prompt so a new question does not reread it.
+
+    Strata's turn checkpoint sits at the last turn token. A coding prompt is
+    shorter than the message-boundary checkpoint (8192 tokens), so a new user
+    message used to miss the cache and the first thinking token waited on a
+    full read of the tool schemas. The mark is added on a copy. The session
+    transcript stays as the user typed it.
+    """
+    index = next((i for i, message in enumerate(messages) if message.role == "user"), None)
+    if index is None:
+        return messages, None
+    current = messages[index]
+    content = current.content or ""
+    if not content.startswith(_STRATA_PREFIX_MARK):
+        content = _STRATA_PREFIX_MARK + content
+        current = ChatMessage(
+            role=current.role,
+            content=content,
+            tool_calls=list(current.tool_calls),
+            tool_call_id=current.tool_call_id,
+            name=current.name,
+            reasoning=current.reasoning,
+        )
+        messages = list(messages)
+        messages[index] = current
+    if len(content) < 2:
+        return messages, None
+    return messages, {"message": index, "chars": len(_STRATA_PREFIX_MARK)}
+
+
 def openai_chat_payload(
     model: str,
     messages: List[ChatMessage],
