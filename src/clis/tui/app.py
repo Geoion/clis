@@ -23,7 +23,14 @@ from clis.agent.session_agent import AgentEvent, SessionAgent
 from clis.config import ConfigManager
 from clis.session.manager import SessionManager
 from clis.session.models import Session
-from clis.tui.commands import list_help, parse_slash, resolve, search_commands
+from clis.tui.commands import (
+    SlashContext,
+    list_help,
+    merge_model_probe,
+    parse_slash,
+    resolve,
+    search_commands,
+)
 from clis.tui.theme import preferred_textual_theme
 from clis.tui.styles import APP_CSS
 from clis.tui.terminal import detect_terminal, warp_hint_message
@@ -34,15 +41,43 @@ from clis.tui.widgets.prompt_tags import PromptTags
 from clis import __version__ as CLIS_VERSION
 
 
+def probe_provider_models(provider: str, base_url: str) -> tuple:
+    """Return ``(running, names, ok)`` using the runtime's existing probe."""
+    from clis.agent.runtime_ctl import _candidate_urls, _probe_server
+
+    if provider not in ("ollama", "strata", "unsloth"):
+        return False, [], False
+    urls: list[str] = []
+    if base_url:
+        urls.append(base_url)
+    for url in _candidate_urls(provider):
+        if url not in urls:
+            urls.append(url)
+    saw_running = False
+    try:
+        for url in urls:
+            running, names = _probe_server(provider, url)
+            if running and names:
+                return True, list(names), True
+            if running:
+                saw_running = True
+        return saw_running, [], True
+    except Exception:
+        return False, [], False
+
+
 class ClisApp(App):
     """Root Textual app: session UI, mode routing, and background workers."""
 
     TITLE = "CLIS"
     # Transparent screen + ANSI theme so terminal dark/light (and opacity) show through
     CSS = APP_CSS
+    # Ctrl+P is omp's model cycle. CLIS has one model name, so leave the key unused.
+    ENABLE_COMMAND_PALETTE = False
     BINDINGS = [
         # High-priority so these work even when ComposerInput is focused.
-        # Ctrl+C is bound on ComposerInput so a draft can be cleared first.
+        # This replaces Textual's default Ctrl+C quit.
+        Binding("ctrl+c", "ctrl_c", "Clear or quit", show=False, priority=True),
         Binding("escape", "cancel_turn", "Cancel", show=False, priority=True),
         Binding("ctrl+d", "quit_app", "Quit", show=False, priority=True),
         Binding("ctrl+t", "toggle_thinking_visibility", "Thinking", show=False, priority=True),
@@ -79,6 +114,12 @@ class ClisApp(App):
         self._shell_artifact = 0
         self._pending_shell_card = None
         self._token_rate = ""
+        # Slash palette live catalogs. Probes run only while that level is open.
+        self._live_kind = ""
+        self._live_timer = None
+        self._probe_inflight = False
+        self._probe_gen = 0
+        self._slash_static_sent = False
 
     def _apply_runtime_command(self, name: str, arg: str) -> str:
         """Persist a runtime setting and optionally relaunch. Returns user-facing text."""
@@ -304,15 +345,196 @@ class ClisApp(App):
         self._start_turn(text)
 
     def on_composer_command_query_changed(self, event: Composer.CommandQueryChanged) -> None:
-        """Show the slash-command list while the draft is still the command name."""
+        """Show the slash palette and refresh third-party lists while it is open."""
         suggest = self.query_one("#command-suggest", CommandSuggest)
         if not event.visible:
             suggest.hide_panel()
+            self._sync_live_catalog("", visible=False)
             return
-        if event.lines is not None:
+        if event.option_lines is not None:
+            suggest.show_panel(event.title, event.question, event.option_lines, event.footer)
+        elif event.lines is not None:
             suggest.show_lines(event.lines)
+        else:
+            suggest.show_query(event.query, selected=event.index)
+        self._sync_live_catalog(event.live, visible=True)
+
+    def _sync_live_catalog(self, live: str, *, visible: bool) -> None:
+        """Load current settings once per open menu, and poll only live levels."""
+        if visible and not self._slash_static_sent:
+            self._slash_static_sent = True
+            self._push_static_context()
+        if not visible:
+            self._stop_live_refresh()
+            self._live_kind = ""
+            self._slash_static_sent = False
             return
-        suggest.show_query(event.query, selected=event.index)
+        if live == self._live_kind:
+            return
+        self._stop_live_refresh()
+        self._live_kind = live
+        if not live:
+            return
+        if live == "sessions":
+            self._load_slash_sessions()
+            return
+        self._kick_live_probe()
+        self._live_timer = self.set_interval(2.0, self._kick_live_probe)
+
+    def _stop_live_refresh(self) -> None:
+        """Drop an in-flight probe and stop the timer."""
+        self._probe_gen += 1
+        self._probe_inflight = False
+        if self._live_timer is not None:
+            self._live_timer.stop()
+            self._live_timer = None
+
+    def _push_static_context(self) -> None:
+        fresh = self._slash_context_from_config()
+        composer = self.query_one("#composer", Composer)
+        old = composer.slash_context
+        fresh.models = old.models
+        fresh.models_state = old.models_state
+        fresh.refresh_note = old.refresh_note
+        fresh.runtime_status = dict(old.runtime_status)
+        fresh.sessions = old.sessions
+        fresh.sessions_loaded = old.sessions_loaded
+        composer.set_slash_context(fresh)
+
+    def _slash_context_from_config(self) -> SlashContext:
+        """Read llm.yaml once for current-value marks. Does not hit the network."""
+        from urllib.parse import urlparse
+
+        from clis.agent.runtime_ctl import desired_context_token
+        from clis.config.context_size import format_context_size
+        from clis.config.profiles import thinking_level_label
+
+        ctx = SlashContext(session_id=self.session.id)
+        try:
+            cfg = self.config_manager.load_llm_config()
+        except Exception:
+            return ctx
+        ctx.effort = thinking_level_label(cfg.model.reasoning_effort or "high")
+        ctx.provider = cfg.provider or ""
+        ctx.model = cfg.model.name or ""
+        ctx.kv = cfg.runtime.kv or ""
+        try:
+            ctx.context = format_context_size(desired_context_token(cfg))
+        except Exception:
+            ctx.context = cfg.runtime.context or ""
+        ctx.hide_thinking = "true" if cfg.model.hide_thinking else "false"
+        ctx.temperature = str(cfg.model.temperature)
+        if cfg.runtime.port:
+            ctx.port = str(cfg.runtime.port)
+        else:
+            parsed = urlparse(cfg.api.base_url or "")
+            if parsed.port:
+                ctx.port = str(parsed.port)
+        return ctx
+
+    def _load_slash_sessions(self) -> None:
+        rows = []
+        try:
+            for item in self.session_manager.list_sessions():
+                title = item.title or "untitled"
+                when = (item.updated_at or "")[:19].replace("T", " ")
+                rows.append((item.id, f"{title}  {when}".strip()))
+        except Exception:
+            rows = []
+        self.query_one("#composer", Composer).update_slash_live(
+            sessions=tuple(rows),
+            sessions_loaded=True,
+        )
+
+    def _read_probe_target(self) -> tuple:
+        provider = "ollama"
+        base_url = ""
+        try:
+            cfg = self.config_manager.load_llm_config()
+            provider = cfg.provider or "ollama"
+            base_url = cfg.api.base_url or ""
+        except Exception:
+            pass
+        return provider, base_url
+
+    def _kick_live_probe(self) -> None:
+        if self._probe_inflight or self._live_kind not in ("models", "runtime"):
+            return
+        self._probe_inflight = True
+        gen = self._probe_gen
+        kind = self._live_kind
+        provider, base_url = self._read_probe_target()
+        self._mark_probe_refresh()
+        self._probe_live_catalog(gen, kind, provider, base_url)
+
+    def _mark_probe_refresh(self) -> None:
+        composer = self.query_one("#composer", Composer)
+        changes: dict = {"refresh_note": "Refreshing…"}
+        if self._live_kind == "models" and not composer.slash_context.models:
+            changes["models_state"] = "loading"
+        composer.update_slash_live(**changes)
+
+    @work(thread=True)
+    def _probe_live_catalog(self, gen: int, kind: str, provider: str, base_url: str) -> None:
+        try:
+            if kind == "runtime":
+                from clis.agent.runtime_ctl import detect_local_runtimes
+
+                presences = detect_local_runtimes()
+                status = {
+                    item.provider: ("running" if item.running else "stopped")
+                    for item in presences
+                }
+                self.call_from_thread(self._apply_runtime_probe, gen, status, True)
+                return
+            running, names, ok = probe_provider_models(provider, base_url)
+            self.call_from_thread(self._apply_model_probe, gen, provider, running, names, ok)
+        except Exception:
+            if kind == "runtime":
+                self.call_from_thread(self._apply_runtime_probe, gen, {}, False)
+            else:
+                self.call_from_thread(self._apply_model_probe, gen, provider, False, [], False)
+
+    def _apply_model_probe(
+        self,
+        gen: int,
+        provider: str,
+        running: bool,
+        names: list,
+        ok: bool,
+    ) -> None:
+        self._probe_inflight = False
+        if gen != self._probe_gen or self._live_kind != "models":
+            return
+        composer = self.query_one("#composer", Composer)
+        merged, state, note = merge_model_probe(
+            composer.slash_context.models,
+            ok=ok,
+            running=running,
+            models=names,
+        )
+        status = dict(composer.slash_context.runtime_status)
+        if ok:
+            status[provider] = "running" if running else "stopped"
+        composer.update_slash_live(
+            models=merged,
+            models_state=state,
+            refresh_note=note,
+            runtime_status=status,
+        )
+
+    def _apply_runtime_probe(self, gen: int, status: dict, ok: bool) -> None:
+        self._probe_inflight = False
+        if gen != self._probe_gen or self._live_kind != "runtime":
+            return
+        composer = self.query_one("#composer", Composer)
+        if not ok:
+            composer.update_slash_live(refresh_note="Refresh failed")
+            return
+        composer.update_slash_live(
+            runtime_status=dict(status),
+            refresh_note="Updated just now",
+        )
 
     def on_composer_mode_changed(self, event: Composer.ModeChanged) -> None:
         """Show/hide command suggest and mirror mode into the status line."""
@@ -358,7 +580,7 @@ class ClisApp(App):
         self.exit()
 
     def action_cancel_turn(self) -> None:
-        """Esc: cancel running turn, else clear input, else leave command mode."""
+        """Esc: cancel a turn, step back in the slash palette, or clear the draft."""
         if self._turn_active:
             self.agent.cancel()
             self.query_one("#messages", MessageList).add_message(
@@ -368,6 +590,10 @@ class ClisApp(App):
         composer = self.query_one("#composer", Composer)
         if composer._ghost_full:
             composer.clear_shell_ghost()
+            return
+        # App priority bindings run before the composer's, so Esc steps back here.
+        if composer.slash_open or composer._slash_custom:
+            composer._pop_slash()
             return
         if composer.input.text.strip():
             composer.clear_input()
@@ -634,9 +860,6 @@ class ClisApp(App):
         composer = self.query_one("#composer", Composer)
         composer.busy = False
         composer.focus_input()
-
-    def action_show_help(self) -> None:
-        self.query_one("#messages", MessageList).add_message("system", list_help())
 
     def action_quit(self) -> None:
         # Keep Textual's default action_quit name working

@@ -1,8 +1,9 @@
 """Native tool loop for Ollama, Strata, and Unsloth.
 
 The system prompt stays short and fixed for the whole turn. Tool schemas are
-a small candidate set, not the full catalog. Only the latest thinking trace
-is sent back, so the model keeps the current step without re-reading older ones.
+a small candidate set, not the full catalog. Thinking traces stay in the
+outbound prompt: dropping an older one changes the cached prefix, and the
+next thinking token then waits on a full reread.
 """
 
 from __future__ import annotations
@@ -14,7 +15,6 @@ from typing import Any, Dict, Generator, List, Optional
 
 from clis.agent.context_pack import (
     ArtifactStore,
-    keep_latest_reasoning,
     prepare_conversation,
     titled_tool_block,
 )
@@ -218,8 +218,7 @@ def _chat(
     effort: str,
     max_tokens: Optional[int] = None,
 ) -> ChatResult:
-    """One model call. Older thinking traces are removed from this payload only."""
-    keep_latest_reasoning(messages)
+    """One model call. The message list is sent as packed, traces included."""
     if isinstance(provider, LocalOpenAIProvider):
         return provider.chat(
             messages,
@@ -244,7 +243,6 @@ def _open_stream(
     max_tokens: Optional[int] = None,
 ):
     """Stream one model call. The last piece carries the assembled result."""
-    keep_latest_reasoning(messages)
     if isinstance(provider, LocalOpenAIProvider):
         return provider.chat_stream(
             messages,
@@ -328,6 +326,24 @@ def _memory_note(memory: WorkingMemory) -> str:
     if not memory.files_read and not memory.files_written and not memory.known_facts:
         return ""
     return _brief_memory(memory)
+
+
+def _with_notes(
+    messages: List[ChatMessage],
+    user_query: str,
+    memory: WorkingMemory,
+) -> List[ChatMessage]:
+    """Attach skill and memory notes without moving an already cached prefix.
+
+    The memory note grows as tools run. Writing it into the original user
+    message on a later step changes tokens in front of the turn checkpoint,
+    so that step rereads the whole prompt before the first thinking token.
+    Tool results already carry what the note would repeat.
+    """
+    noted = _attach_skill_note(messages, user_query, note_for_query(user_query))
+    if any(message.role in ("assistant", "tool") for message in noted):
+        return noted
+    return _attach_skill_note(noted, user_query, _memory_note(memory))
 
 
 def _system_prompt() -> str:
@@ -470,8 +486,7 @@ class LocalToolLoop:
                 messages = [ChatMessage(role="system", content=system_text)] + [
                     message for message in packed if message.role != "system"
                 ]
-                noted = _attach_skill_note(messages, user_query, note_for_query(user_query))
-                return _attach_skill_note(noted, user_query, _memory_note(self.memory))
+                return _with_notes(messages, user_query, self.memory)
             finally:
                 clock["pack_ms"] += (time.perf_counter() - started) * 1000.0
 

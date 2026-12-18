@@ -1,14 +1,16 @@
 """
-Built-in command registry for ``command >`` mode (Claude Code–style /model etc.).
+Built-in command registry for the agent slash palette.
 
-Also used as slash shortcuts from shell/agent when the user types ``/help``.
-Keep handler_key values in sync with ClisApp._handle_slash().
+Typing ``/`` opens a drill-down list. ``handler_key`` values stay in sync
+with ``ClisApp._handle_slash()``.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Sequence, Tuple
+
+from clis.config.context_size import _K_STEPS
 
 
 @dataclass
@@ -96,15 +98,23 @@ def search_commands(query: str, limit: int = 24) -> List[SlashCommand]:
     return [c for _, c in scored[:limit]]
 
 
-@dataclass
-class SlashCompletion:
-    """One row in the slash menu. ``text`` is what Tab and Enter insert."""
+# Sentinel so a model named "other" does not collide with the custom-value row.
+OTHER_NAME = "__other__"
 
-    text: str
-    label: str
-    description: str
-    name: str
-
+_DRILL_COMMANDS = frozenset(
+    {
+        "effort",
+        "thinking",
+        "model",
+        "runtime",
+        "context",
+        "kv",
+        "port",
+        "apply",
+        "config",
+        "resume",
+    }
+)
 
 _EFFORT_LEVELS = (
     ("off", "Disable thinking"),
@@ -113,120 +123,630 @@ _EFFORT_LEVELS = (
     ("high", "Full reasoning"),
 )
 
-_CONFIG_ACTIONS = (
-    ("list", "Show the settings changed from here"),
-    ("get", "Print one setting"),
-    ("set", "Write one setting"),
+_RUNTIMES = (
+    ("ollama", "Ollama on port 11434"),
+    ("strata", "Strata on port 8080"),
+    ("unsloth", "Unsloth on port 8000"),
 )
 
+_KV_TYPES = (
+    ("q4_0", "Strata KV cache q4_0"),
+    ("int8", "Strata KV cache int8"),
+    ("k8v4", "Strata KV cache k8v4"),
+    ("fp16", "Strata KV cache fp16"),
+)
+
+_PORTS = (
+    ("11434", "Ollama default"),
+    ("8080", "Strata default"),
+    ("8000", "Unsloth default"),
+)
+
+_CONTEXT_PRESETS = tuple((f"{step}k", f"{step}k context") for step in _K_STEPS)
+
 _CONFIG_KEYS = (
+    ("provider", "Local runtime: ollama, strata, unsloth"),
+    ("model.name", "Model name"),
     ("model.reasoning_effort", "Thinking level: off, low, medium, high"),
     ("model.hide_thinking", "Hide thinking text. true or false"),
     ("model.temperature", "Sampling temperature"),
-    ("model.name", "Model name"),
-    ("provider", "Local runtime: ollama, strata, unsloth"),
 )
 
-_CONFIG_VALUES = {
-    "model.reasoning_effort": _EFFORT_LEVELS,
-    "model.hide_thinking": (("true", "Hide the thinking text"), ("false", "Show the thinking text")),
-    "provider": (
-        ("ollama", "Ollama on port 11434"),
-        ("strata", "Strata on port 8080"),
-        ("unsloth", "Unsloth on port 8000"),
-    ),
-}
+_TEMPERATURES = (
+    ("1.0", "Thinking profile"),
+    ("0.7", "Non-thinking profile"),
+)
+
+_HIDE = (
+    ("true", "Hide the thinking text"),
+    ("false", "Show the thinking text"),
+)
+
+_LAUNCH_COMMANDS = frozenset({"model", "context", "kv", "port"})
 
 
-def search_slash(text: str) -> List[SlashCompletion]:
-    """Command names, then the arguments omp completes after the command."""
-    body = text[1:] if text.startswith("/") else text
-    in_args = any(ch.isspace() for ch in body)
-    if not in_args:
-        return [
-            SlashCompletion(f"/{cmd.name}", f"/{cmd.name}", cmd.description, cmd.name)
-            for cmd in search_commands(body)
-        ]
-    parts = body.split(None, 1)
-    name = parts[0].lower()
-    rest = parts[1] if len(parts) > 1 else " "
-    if resolve(name) is None:
-        return []
-    if name in ("effort", "thinking"):
-        return _filter_words(f"/{name}", rest, _EFFORT_LEVELS)
-    if name == "config":
-        return _config_completions(rest)
-    return []
+@dataclass
+class SlashContext:
+    """Current settings and live catalogs for marking and drilling."""
+
+    effort: str = ""
+    provider: str = ""
+    model: str = ""
+    kv: str = ""
+    context: str = ""
+    hide_thinking: str = ""
+    temperature: str = ""
+    port: str = ""
+    session_id: str = ""
+    models: Tuple[str, ...] = ()
+    # idle, loading, ready, empty, error
+    models_state: str = "idle"
+    refresh_note: str = ""
+    runtime_status: Dict[str, str] = field(default_factory=dict)
+    sessions: Tuple[Tuple[str, str], ...] = ()
+    sessions_loaded: bool = False
 
 
-def _filter_words(prefix: str, rest: str, words: Tuple[Tuple[str, str], ...]) -> List[SlashCompletion]:
-    trailing = rest.endswith((" ", "\t"))
-    tokens = rest.split()
+@dataclass
+class SlashCompletion:
+    """One row in the slash menu. ``text`` is what Enter inserts or runs."""
+
+    text: str
+    label: str
+    description: str
+    name: str
+    # run submits, drill opens the next level, other asks for a typed value
+    action: str = "run"
+
+
+@dataclass
+class SlashDraft:
+    """Parsed slash draft. ``done`` tokens keep their original case."""
+
+    phase: str
+    name: str
+    done: List[str]
+    typed: str
+
+
+@dataclass
+class SlashMenu:
+    """One level of the slash palette."""
+
+    title: str
+    question: str
+    rows: List[SlashCompletion] = field(default_factory=list)
+    live: str = ""
+    refresh_note: str = ""
+    footer_override: str = ""
+    custom: bool = False
+
+
+def split_slash_draft(text: str) -> Optional[SlashDraft]:
+    """Split a slash draft into the command filter or the argument level."""
+    if "\n" in text or not text.startswith("/"):
+        return None
+    body = text[1:]
+    trailing = bool(body) and body[-1].isspace()
+    tokens = body.split()
+    if not tokens:
+        return SlashDraft("command", "", [], "")
+    if not trailing and len(tokens) == 1:
+        return SlashDraft("command", tokens[0].lower(), [], tokens[0])
+    name = tokens[0].lower()
     if trailing:
-        typed = ""
-        stem = tokens
-    else:
-        typed = tokens[-1].lower() if tokens else ""
-        stem = tokens[:-1]
-    if stem:
-        return []
-    rows: List[SlashCompletion] = []
-    for word, desc in words:
-        if typed and not word.startswith(typed):
+        return SlashDraft("args", name, tokens[1:], "")
+    return SlashDraft("args", name, tokens[1:-1], tokens[-1])
+
+
+def live_catalog_kind(text: str) -> str:
+    """Which third-party list this draft is showing, if any."""
+    draft = split_slash_draft(text)
+    if draft is None or draft.phase != "args":
+        return ""
+    done = [part.lower() for part in draft.done]
+    if draft.name == "resume" and not done:
+        return "sessions"
+    if draft.name == "runtime" and not done:
+        return "runtime"
+    if draft.name == "model" and not done:
+        return "models"
+    if draft.name == "config" and len(done) == 2 and done[0] == "set":
+        if done[1] == "provider":
+            return "runtime"
+        if done[1] == "model.name":
+            return "models"
+    return ""
+
+
+def _needs_restart(ctx: SlashContext, command: str) -> bool:
+    return ctx.provider in ("strata", "unsloth") and command in _LAUNCH_COMMANDS
+
+
+def _is_current(value: str, current: str) -> bool:
+    if not current:
+        return False
+    if value.lower() == current.lower():
+        return True
+    try:
+        return float(value) == float(current)
+    except ValueError:
+        return False
+
+
+def _marked(description: str, selected: bool) -> str:
+    if selected:
+        return f"{description}  current"
+    return description
+
+
+def _row(text: str, label: str, description: str, name: str, action: str) -> SlashCompletion:
+    return SlashCompletion(text, label, description, name, action)
+
+
+def _other(description: str) -> SlashCompletion:
+    return SlashCompletion("", "other", description, OTHER_NAME, "other")
+
+
+def _filter_rows(rows: List[SlashCompletion], typed: str) -> List[SlashCompletion]:
+    if not typed:
+        return rows
+    query = typed.lower()
+    matched: List[SlashCompletion] = []
+    for row in rows:
+        name = row.name.lower()
+        label = row.label.lower()
+        if name.startswith(query) or label.startswith(query):
+            matched.append(row)
             continue
-        rows.append(SlashCompletion(f"{prefix} {word}", word, desc, word))
+        if "." in row.name and query in name:
+            matched.append(row)
+    return matched
+
+
+def _with_current(
+    choices: Sequence[Tuple[str, str]],
+    current: str,
+    current_label: str,
+) -> List[Tuple[str, str]]:
+    rows = list(choices)
+    if current and not any(_is_current(word, current) for word, _desc in rows):
+        rows.append((current, current_label))
     return rows
 
 
-def _config_completions(rest: str) -> List[SlashCompletion]:
-    trailing = rest.endswith((" ", "\t"))
-    tokens = rest.split()
-    if trailing:
-        typed = ""
-        done = tokens
+def _choice_rows(
+    prefix: str,
+    choices: Sequence[Tuple[str, str]],
+    current: str,
+    action: str,
+) -> List[SlashCompletion]:
+    rows: List[SlashCompletion] = []
+    for word, desc in choices:
+        rows.append(
+            _row(
+                f"{prefix} {word}",
+                word,
+                _marked(desc, _is_current(word, current)),
+                word,
+                action,
+            )
+        )
+    return rows
+
+
+def _runtime_rows(prefix: str, ctx: SlashContext, action: str) -> List[SlashCompletion]:
+    rows: List[SlashCompletion] = []
+    for name, desc in _RUNTIMES:
+        status = ctx.runtime_status.get(name, "")
+        shown = f"{desc}  {status}" if status else desc
+        rows.append(
+            _row(
+                f"{prefix} {name}",
+                name,
+                _marked(shown, name == ctx.provider),
+                name,
+                action,
+            )
+        )
+    return rows
+
+
+def _restart_rows(prefix: str) -> List[SlashCompletion]:
+    return [
+        _row(prefix, "save", "write llm.yaml", "save", "run"),
+        _row(f"{prefix} --restart", "restart", "relaunch the server", "--restart", "run"),
+    ]
+
+
+def _model_rows(prefix: str, ctx: SlashContext) -> Tuple[List[SlashCompletion], str, str]:
+    """Model rows plus the question and an optional footer override."""
+    action = "drill" if _needs_restart(ctx, "model") else "run"
+    names = list(ctx.models)
+    if ctx.model and ctx.model not in names:
+        names.insert(0, ctx.model)
+    rows = [
+        _row(
+            f"{prefix} {name}",
+            name,
+            _marked("Model on the server", name == ctx.model),
+            name,
+            action,
+        )
+        for name in names
+    ]
+    rows.append(_other("Type a model name"))
+    if ctx.models_state == "loading":
+        return rows, "Loading models…", "Loading models…"
+    if ctx.models_state == "empty":
+        return rows, "Server did not list models", ""
+    if ctx.models_state == "error":
+        return rows, ctx.refresh_note or "Server not running", ""
+    return rows, "Choose a model", ""
+
+
+def _command_menu(fragment: str) -> SlashMenu:
+    if fragment.lower() == "quit":
+        cmd = COMMANDS["quit"]
+        rows = [_row("/quit", "/quit", cmd.description, "quit", "run")]
     else:
-        typed = tokens[-1] if tokens else ""
-        done = tokens[:-1]
+        rows = []
+        for cmd in search_commands(fragment):
+            action = "drill" if cmd.name in _DRILL_COMMANDS else "run"
+            rows.append(_row(f"/{cmd.name}", f"/{cmd.name}", cmd.description, cmd.name, action))
+    return SlashMenu(title="Commands", question="Filter commands", rows=rows)
+
+
+def _apply_value(command: str, value: str, ctx: SlashContext) -> SlashMenu:
+    prefix = f"/{command} {value}"
+    title = f"/{command} › {value}"
+    if _needs_restart(ctx, command):
+        return SlashMenu(
+            title=title,
+            question="Save the setting, or relaunch the server",
+            rows=_restart_rows(prefix),
+        )
+    return SlashMenu(
+        title=title,
+        question="Apply this value",
+        rows=[_row(prefix, value, "Apply this value", value, "run")],
+    )
+
+
+def _effort_menu(command: str, ctx: SlashContext) -> SlashMenu:
+    choices = _with_current(_EFFORT_LEVELS, ctx.effort, "Current thinking level")
+    return SlashMenu(
+        title=f"/{command}",
+        question="Choose a thinking level",
+        rows=_choice_rows(f"/{command}", choices, ctx.effort, "run"),
+    )
+
+
+def _kv_menu(ctx: SlashContext) -> SlashMenu:
+    question = "Choose a KV type"
+    if ctx.provider != "strata":
+        question = "Only strata uses this. Choose a KV type"
+    choices = _with_current(_KV_TYPES, ctx.kv, "Current KV type")
+    action = "drill" if _needs_restart(ctx, "kv") else "run"
+    return SlashMenu(
+        title="/kv",
+        question=question,
+        rows=_choice_rows("/kv", choices, ctx.kv, action),
+    )
+
+
+def _context_menu(ctx: SlashContext) -> SlashMenu:
+    choices = _with_current(_CONTEXT_PRESETS, ctx.context, "Current context")
+    action = "drill" if _needs_restart(ctx, "context") else "run"
+    rows = _choice_rows("/context", choices, ctx.context, action)
+    rows.append(_other("Type a context size, such as 200k"))
+    return SlashMenu(title="/context", question="Choose a context size", rows=rows)
+
+
+def _port_menu(ctx: SlashContext) -> SlashMenu:
+    choices = _with_current(_PORTS, ctx.port, "Current port")
+    action = "drill" if _needs_restart(ctx, "port") else "run"
+    rows = _choice_rows("/port", choices, ctx.port, action)
+    rows.append(_other("Type a port"))
+    return SlashMenu(title="/port", question="Choose a port", rows=rows)
+
+
+def _apply_menu(done: List[str]) -> SlashMenu:
     if not done:
-        return _filter_actions(typed)
-    action = done[0].lower()
+        return SlashMenu(
+            title="/apply",
+            question="Show the launch command, or relaunch",
+            rows=[
+                _row("/apply", "show", "Print the launch command", "show", "run"),
+                _row("/apply --restart", "restart", "relaunch the server", "--restart", "run"),
+            ],
+        )
+    token = done[0]
+    if token == "show":
+        return SlashMenu(
+            title="/apply › show",
+            question="Run this command",
+            rows=[_row("/apply", "show", "Print the launch command", "show", "run")],
+        )
+    if token in ("restart", "--restart"):
+        return SlashMenu(
+            title="/apply › restart",
+            question="Run this command",
+            rows=[_row("/apply --restart", "restart", "relaunch the server", "--restart", "run")],
+        )
+    return SlashMenu(title="/apply", question="Unknown option", rows=[])
+
+
+def _resume_menu(ctx: SlashContext) -> SlashMenu:
+    if not ctx.sessions_loaded:
+        return SlashMenu(
+            title="/resume",
+            question="Choose a session",
+            footer_override="Loading sessions…",
+        )
+    if not ctx.sessions:
+        return SlashMenu(
+            title="/resume",
+            question="No saved sessions",
+            footer_override="Esc back",
+        )
+    rows = [
+        _row(
+            f"/resume {session_id}",
+            session_id,
+            _marked(desc, session_id == ctx.session_id),
+            session_id,
+            "run",
+        )
+        for session_id, desc in ctx.sessions
+    ]
+    return SlashMenu(title="/resume", question="Choose a session", rows=rows)
+
+
+def _config_keys(action: str) -> List[SlashCompletion]:
+    action_name = "drill" if action == "set" else "run"
+    return [
+        _row(f"/config {action} {key}", key, desc, key, action_name)
+        for key, desc in _CONFIG_KEYS
+    ]
+
+
+def _config_values(key: str, ctx: SlashContext) -> SlashMenu:
+    title = f"/config › set › {key}"
+    prefix = f"/config set {key}"
+    if key == "provider":
+        return SlashMenu(
+            title=title,
+            question="Choose a runtime",
+            rows=_runtime_rows(prefix, ctx, "run"),
+        )
+    if key == "model.reasoning_effort":
+        choices = _with_current(_EFFORT_LEVELS, ctx.effort, "Current thinking level")
+        return SlashMenu(
+            title=title,
+            question="Choose a value",
+            rows=_choice_rows(prefix, choices, ctx.effort, "run"),
+        )
+    if key == "model.hide_thinking":
+        return SlashMenu(
+            title=title,
+            question="Choose a value",
+            rows=_choice_rows(prefix, _HIDE, ctx.hide_thinking, "run"),
+        )
+    if key == "model.temperature":
+        choices = _with_current(_TEMPERATURES, ctx.temperature, "Current temperature")
+        rows = _choice_rows(prefix, choices, ctx.temperature, "run")
+        rows.append(_other("Type a temperature"))
+        return SlashMenu(title=title, question="Choose a value", rows=rows)
+    if key == "model.name":
+        rows, question, override = _model_rows(prefix, ctx)
+        return SlashMenu(title=title, question=question, rows=rows, footer_override=override)
+    return SlashMenu(title=title, question="Unknown setting", rows=[])
+
+
+def _config_menu(done: List[str], ctx: SlashContext) -> SlashMenu:
+    low = [part.lower() for part in done]
+    if not low:
+        return SlashMenu(
+            title="/config",
+            question="Choose an action",
+            rows=[
+                _row("/config list", "list", "Show the settings changed from here", "list", "run"),
+                _row("/config get", "get", "Print one setting", "get", "drill"),
+                _row("/config set", "set", "Write one setting", "set", "drill"),
+            ],
+        )
+    action = low[0]
     if action == "list":
-        return []
-    if action in ("get", "set") and len(done) == 1:
-        return _filter_keys(action, typed)
-    if action == "set" and len(done) == 2:
-        return _filter_value(done[1], typed)
-    return []
+        return SlashMenu(
+            title="/config › list",
+            question="Run this command",
+            rows=[_row("/config list", "list", "Show the settings changed from here", "list", "run")],
+        )
+    if action not in ("get", "set"):
+        return SlashMenu(title="/config", question="Unknown action", rows=[])
+    if len(low) == 1:
+        return SlashMenu(
+            title=f"/config › {action}",
+            question="Choose a setting",
+            rows=_config_keys(action),
+        )
+    key = next((item for item, _desc in _CONFIG_KEYS if item == low[1]), "")
+    if not key:
+        return SlashMenu(title=f"/config › {action}", question="Unknown setting", rows=[])
+    if action == "get" or len(done) == 2:
+        if action == "get":
+            text = f"/config get {key}"
+            return SlashMenu(
+                title=f"/config › get › {key}",
+                question="Run this command",
+                rows=[_row(text, key, "Print this setting", key, "run")],
+            )
+        return _config_values(key, ctx)
+    value = done[2]
+    prefix = f"/config set {key} {value}"
+    title = f"/config › set › {key} › {value}"
+    if key == "model.name" and _needs_restart(ctx, "model"):
+        return SlashMenu(
+            title=title,
+            question="Save the setting, or relaunch the server",
+            rows=_restart_rows(prefix),
+        )
+    return SlashMenu(
+        title=title,
+        question="Apply this value",
+        rows=[_row(prefix, value, "Apply this value", value, "run")],
+    )
 
 
-def _filter_actions(typed: str) -> List[SlashCompletion]:
-    query = typed.lower()
-    rows: List[SlashCompletion] = []
-    for word, desc in _CONFIG_ACTIONS:
-        if query and not word.startswith(query):
-            continue
-        rows.append(SlashCompletion(f"/config {word}", word, desc, word))
-    return rows
+def _arg_menu(draft: SlashDraft, ctx: SlashContext) -> SlashMenu:
+    name = draft.name
+    if resolve(name) is None:
+        return SlashMenu(title=f"/{name}", question="Unknown command", rows=[])
+    done = draft.done
+    if name in ("effort", "thinking"):
+        if done:
+            value = done[0]
+            return SlashMenu(
+                title=f"/{name} › {value}",
+                question="Apply this value",
+                rows=[_row(f"/{name} {value}", value, "Apply this value", value, "run")],
+            )
+        return _effort_menu(name, ctx)
+    if name == "runtime":
+        if done:
+            value = done[0]
+            return SlashMenu(
+                title=f"/runtime › {value}",
+                question="Apply this value",
+                rows=[_row(f"/runtime {value}", value, "Apply this value", value, "run")],
+            )
+        return SlashMenu(
+            title="/runtime",
+            question="Choose a runtime",
+            rows=_runtime_rows("/runtime", ctx, "run"),
+        )
+    if name == "kv":
+        if done:
+            return _apply_value("kv", done[0], ctx)
+        return _kv_menu(ctx)
+    if name == "context":
+        if done:
+            return _apply_value("context", done[0], ctx)
+        return _context_menu(ctx)
+    if name == "port":
+        if done:
+            return _apply_value("port", done[0], ctx)
+        return _port_menu(ctx)
+    if name == "model":
+        if done:
+            return _apply_value("model", done[0], ctx)
+        rows, question, override = _model_rows("/model", ctx)
+        return SlashMenu(title="/model", question=question, rows=rows, footer_override=override)
+    if name == "apply":
+        return _apply_menu(done)
+    if name == "config":
+        return _config_menu(done, ctx)
+    if name == "resume":
+        if done:
+            value = done[0]
+            return SlashMenu(
+                title=f"/resume › {value}",
+                question="Resume this session",
+                rows=[_row(f"/resume {value}", value, "Resume this session", value, "run")],
+            )
+        return _resume_menu(ctx)
+    if not done:
+        cmd = COMMANDS[name]
+        return SlashMenu(
+            title=f"/{name}",
+            question="Run this command",
+            rows=[_row(f"/{name}", f"/{name}", cmd.description, name, "run")],
+        )
+    return SlashMenu(title=f"/{name}", question="This command takes no options", rows=[])
 
 
-def _filter_keys(action: str, typed: str) -> List[SlashCompletion]:
-    query = typed.lower()
-    rows: List[SlashCompletion] = []
-    for key, desc in _CONFIG_KEYS:
-        if query and query not in key.lower():
-            continue
-        rows.append(SlashCompletion(f"/config {action} {key}", key, desc, key))
-    return rows
+def search_slash(text: str, ctx: Optional[SlashContext] = None) -> SlashMenu:
+    """Command names, then the options at the current argument level."""
+    ctx = ctx or SlashContext()
+    draft = split_slash_draft(text)
+    if draft is None or draft.phase == "command":
+        fragment = "" if draft is None else draft.typed
+        menu = _command_menu(fragment)
+    else:
+        menu = _arg_menu(draft, ctx)
+        menu.rows = _filter_rows(menu.rows, draft.typed)
+    menu.live = live_catalog_kind(text) if draft is not None else ""
+    if menu.footer_override:
+        return menu
+    if menu.live == "runtime":
+        menu.refresh_note = ctx.refresh_note
+    elif menu.live == "models" and ctx.models_state in ("ready", "idle"):
+        menu.refresh_note = ctx.refresh_note
+    return menu
 
 
-def _filter_value(key: str, typed: str) -> List[SlashCompletion]:
-    query = typed.lower()
-    rows: List[SlashCompletion] = []
-    for word, desc in _CONFIG_VALUES.get(key, ()):
-        if query and not word.startswith(query):
-            continue
-        rows.append(SlashCompletion(f"/config set {key} {word}", word, desc, word))
-    return rows
+def menu_footer(
+    menu: SlashMenu,
+    row: Optional[SlashCompletion],
+    *,
+    missing: bool = False,
+) -> str:
+    """Key hint for this level. Follows the highlighted row when actions differ."""
+    if menu.custom:
+        return "Type a value · Enter apply · Esc back to options"
+    if menu.footer_override:
+        return menu.footer_override
+    if not menu.rows:
+        base = "No matching option · Esc back"
+    elif row is not None and row.action == "run":
+        base = "↑↓ move · Enter apply · Esc back"
+    else:
+        base = "↑↓ move · Enter next · Tab fill · Esc back"
+    notes: List[str] = []
+    if menu.refresh_note:
+        notes.append(menu.refresh_note)
+    if missing:
+        notes.append("no longer listed")
+    if notes:
+        return base + " · " + " · ".join(notes)
+    return base
+
+
+def highlight_index(
+    rows: Sequence[SlashCompletion],
+    previous_name: Optional[str],
+    previous_index: int,
+) -> Tuple[int, bool]:
+    """Keep the highlight on the same option after a refresh."""
+    if not rows:
+        return 0, False
+    if previous_name:
+        for index, row in enumerate(rows):
+            if row.name == previous_name:
+                return index, False
+        return min(max(previous_index, 0), len(rows) - 1), True
+    return min(max(previous_index, 0), len(rows) - 1), False
+
+
+def merge_model_probe(
+    previous: Sequence[str],
+    *,
+    ok: bool,
+    running: bool,
+    models: Sequence[str],
+) -> Tuple[Tuple[str, ...], str, str]:
+    """Keep the last model list when a refresh fails or the server is down."""
+    prev = tuple(previous)
+    if not ok:
+        note = "Refresh failed · showing the last list" if prev else "Refresh failed"
+        return prev, "error", note
+    if not running:
+        note = "Server not running · showing the last list" if prev else "Server not running"
+        return prev, "error", note
+    if not models:
+        return prev, "empty", "Server did not list models"
+    return tuple(models), "ready", "Updated just now"
 
 
 def format_command_matches(matches: List[SlashCommand], query: str = "") -> str:
@@ -248,8 +768,12 @@ def list_help() -> str:
             continue
         lines.append(f"  /{cmd.name:<10} {cmd.description}")
     lines.append("")
-    lines.append("Type / to open this list. ↑↓ moves, Tab completes, Enter runs.")
-    lines.append("Keys: Enter send · Alt+Enter newline · Esc cancel · Ctrl+C quit")
+    lines.append("Type / to open this list. ↑↓ moves. Enter opens the next option or runs.")
+    lines.append("Esc goes back one level. Choose other to type a custom value.")
+    lines.append(
+        "Keys: Enter select · Tab fill · Esc back · Alt+Enter newline · "
+        "Ctrl+C clear · Ctrl+D quit · Ctrl+T thinking · Shift+Tab effort"
+    )
     return "\n".join(lines)
 
 

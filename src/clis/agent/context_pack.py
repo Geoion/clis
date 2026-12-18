@@ -80,8 +80,9 @@ def estimate_messages(messages: Sequence[ChatMessage]) -> int:
 def keep_latest_reasoning(messages: List[ChatMessage]) -> None:
     """Drop thinking on every assistant message except the newest one.
 
-    The session store still keeps the full trace. This only trims the
-    outbound prompt so older thoughts are not prefilled again.
+    The live tool loop does not call this. Stripping an older trace changes
+    the cached prefix, so the next thinking token waits on a full reread.
+    The session store keeps the full trace either way.
     """
     latest = None
     for message in messages:

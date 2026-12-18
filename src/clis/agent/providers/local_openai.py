@@ -18,6 +18,7 @@ from clis.agent.providers.payloads import (
     ChatPiece,
     StreamAssembler,
     decode_utf8_line,
+    apply_strata_prefix,
     openai_chat_payload,
     parse_openai_chat,
     read_model_context,
@@ -113,6 +114,36 @@ class LocalOpenAIProvider(LLMProvider):
             max_tokens=max_tokens,
         ).content
 
+    def _payload(
+        self,
+        messages: List[ChatMessage],
+        tools: Optional[List[Dict[str, Any]]],
+        temperature: Optional[float],
+        max_tokens: Optional[int],
+        reasoning_effort: Optional[str],
+    ) -> Dict[str, Any]:
+        """Chat body. Strata pins the shared prefix before the user text."""
+        effort = reasoning_effort if reasoning_effort is not None else self.reasoning_effort
+        outbound = messages
+        prefix = None
+        if self.kind == "strata":
+            outbound, prefix = apply_strata_prefix(messages)
+        payload = openai_chat_payload(
+            self.model or self.kind,
+            outbound,
+            tools=tools,
+            temperature=temperature if temperature is not None else self.temperature,
+            top_p=self.top_p,
+            top_k=self.top_k,
+            presence_penalty=self.presence_penalty,
+            min_p=self.min_p,
+            max_tokens=max_tokens if max_tokens is not None else self.max_tokens,
+            reasoning_effort=effort,
+        )
+        if prefix:
+            payload["strata_prefix"] = prefix
+        return payload
+
     def chat(
         self,
         messages: List[ChatMessage],
@@ -127,18 +158,12 @@ class LocalOpenAIProvider(LLMProvider):
                 "Unsloth requires an API key (sk-unsloth-...). "
                 "Set it with clis config set llm.api.key <key>."
             )
-        effort = reasoning_effort if reasoning_effort is not None else self.reasoning_effort
-        payload = openai_chat_payload(
-            self.model or self.kind,
+        payload = self._payload(
             messages,
             tools=tools,
-            temperature=temperature if temperature is not None else self.temperature,
-            top_p=self.top_p,
-            top_k=self.top_k,
-            presence_penalty=self.presence_penalty,
-            min_p=self.min_p,
-            max_tokens=max_tokens if max_tokens is not None else self.max_tokens,
-            reasoning_effort=effort,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            reasoning_effort=reasoning_effort,
         )
         url = f"{(self.base_url or '').rstrip('/')}/chat/completions"
         logger.debug("POST %s model=%s tools=%s", url, payload["model"], bool(tools))
@@ -184,18 +209,12 @@ class LocalOpenAIProvider(LLMProvider):
                 "Unsloth requires an API key (sk-unsloth-...). "
                 "Set it with clis config set llm.api.key <key>."
             )
-        effort = reasoning_effort if reasoning_effort is not None else self.reasoning_effort
-        payload = openai_chat_payload(
-            self.model or self.kind,
+        payload = self._payload(
             messages,
             tools=tools,
-            temperature=temperature if temperature is not None else self.temperature,
-            top_p=self.top_p,
-            top_k=self.top_k,
-            presence_penalty=self.presence_penalty,
-            min_p=self.min_p,
-            max_tokens=max_tokens if max_tokens is not None else self.max_tokens,
-            reasoning_effort=effort,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            reasoning_effort=reasoning_effort,
         )
         payload["stream"] = True
         payload["stream_options"] = {"include_usage": True}

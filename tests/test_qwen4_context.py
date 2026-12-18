@@ -24,6 +24,7 @@ from clis.agent.local_loop import (
     _cutoff_steer,
     _memory_note,
     _system_prompt,
+    _with_notes,
     select_tools,
     tool_schema,
 )
@@ -34,6 +35,7 @@ from clis.agent.providers.payloads import (
     decode_utf8_line,
     format_token_rate,
     ollama_chat_payload,
+    apply_strata_prefix,
     openai_chat_payload,
     parse_ollama_chat,
     parse_openai_chat,
@@ -718,13 +720,45 @@ def test_git_and_docker_skills_attach_without_tools():
     assert twice[0].content.count("Built-in skill") == 1
 
 
-def test_step_reasoning_effort_drops_after_the_plan():
+def test_step_reasoning_effort_stays_for_the_whole_turn():
     assert step_reasoning_effort("high", 0) == "high"
-    assert step_reasoning_effort("high", 1) == "low"
-    assert step_reasoning_effort("medium", 3) == "low"
+    assert step_reasoning_effort("high", 1) == "high"
+    assert step_reasoning_effort("medium", 3) == "medium"
     assert step_reasoning_effort("low", 2) == "low"
     assert step_reasoning_effort("none", 0) == "none"
     assert step_reasoning_effort("none", 4) == "none"
+    assert step_max_tokens("high", 0) == 16384
+    assert step_max_tokens("high", 1) == 8192
+
+
+def test_strata_prefix_pins_the_first_user_message():
+    original = [
+        ChatMessage(role="system", content="stay"),
+        ChatMessage(role="user", content="现在有多少 app"),
+    ]
+    outbound, prefix = apply_strata_prefix(original)
+    assert original[1].content == "现在有多少 app"
+    assert outbound[1].content == "\n现在有多少 app"
+    assert prefix == {"message": 1, "chars": 1}
+    again, again_prefix = apply_strata_prefix(outbound)
+    assert again[1].content == "\n现在有多少 app"
+    assert again_prefix == {"message": 1, "chars": 1}
+    assert apply_strata_prefix([ChatMessage(role="system", content="only")])[1] is None
+
+
+def test_memory_note_does_not_rewrite_a_cached_user_message():
+    memory = WorkingMemory()
+    memory.add_file_read("a.py")
+    fresh = [ChatMessage(role="user", content="fix a.py")]
+    first = _with_notes(fresh, "fix a.py", memory)
+    assert "Files read: a.py" in first[0].content
+    continued = [
+        ChatMessage(role="user", content="fix a.py"),
+        ChatMessage(role="assistant", content="reading"),
+        ChatMessage(role="tool", content="text", name="read_file"),
+    ]
+    later = _with_notes(continued, "fix a.py", memory)
+    assert later[0].content == "fix a.py"
 
 
 def test_keep_latest_reasoning_only():
