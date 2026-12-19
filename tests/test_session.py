@@ -29,6 +29,30 @@ def test_session_store_roundtrip(tmp_path: Path):
     assert len(loaded.messages) == 2
     assert loaded.messages[0].content == "hello"
     assert loaded.title == "hello"
+    assert loaded.leaf_id == loaded.messages[-1].id
+    assert [message.content for message in loaded.entries] == ["hello", "hi there"]
+
+
+def test_flat_session_migrates_to_a_chain(tmp_path: Path):
+    path = tmp_path / "flatone.json"
+    path.write_text(
+        json.dumps(
+            {
+                "id": "flatone",
+                "cwd": "/tmp",
+                "messages": [
+                    {"role": "user", "content": "hello"},
+                    {"role": "assistant", "content": "hi"},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    loaded = SessionStore(base_dir=tmp_path).load("flatone")
+    assert loaded is not None
+    assert [message.content for message in loaded.messages] == ["hello", "hi"]
+    assert loaded.messages[1].parent_id == loaded.messages[0].id
+    assert loaded.leaf_id == loaded.messages[1].id
 
 
 def test_session_manager_continue_latest(tmp_path: Path):
