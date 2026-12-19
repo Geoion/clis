@@ -1,7 +1,7 @@
 """
 Built-in command registry for the agent slash palette.
 
-Typing ``/`` opens a drill-down list. ``handler_key`` values stay in sync
+Typing ``/`` opens the selector. ``handler_key`` values stay in sync
 with ``ClisApp._handle_slash()``.
 """
 
@@ -34,6 +34,8 @@ COMMANDS: Dict[str, SlashCommand] = {
     "port": SlashCommand("port", "Set the local runtime port", "port"),
     "apply": SlashCommand("apply", "Show or run the runtime launch command (--restart)", "apply"),
     "config": SlashCommand("config", "List, get, or set a setting", "config"),
+    "settings": SlashCommand("settings", "Change a setting from the list", "settings"),
+    "tree": SlashCommand("tree", "Move within this session's branches", "tree"),
     "session": SlashCommand("session", "Show current session info", "session"),
     "new": SlashCommand("new", "Start a new session", "new"),
     "resume": SlashCommand("resume", "Resume a session: resume <id>", "resume"),
@@ -112,6 +114,8 @@ _DRILL_COMMANDS = frozenset(
         "port",
         "apply",
         "config",
+        "settings",
+        "tree",
         "resume",
     }
 )
@@ -185,6 +189,8 @@ class SlashContext:
     runtime_status: Dict[str, str] = field(default_factory=dict)
     sessions: Tuple[Tuple[str, str], ...] = ()
     sessions_loaded: bool = False
+    # (id, label, description) for the current session tree
+    tree: Tuple[Tuple[str, str, str], ...] = ()
 
 
 @dataclass
@@ -195,7 +201,8 @@ class SlashCompletion:
     label: str
     description: str
     name: str
-    # run submits, drill opens the next level, other asks for a typed value
+    # run submits, drill opens the next level, other asks for a typed value,
+    # pick selects a session-tree entry
     action: str = "run"
 
 
@@ -255,6 +262,11 @@ def live_catalog_kind(text: str) -> str:
         if done[1] == "provider":
             return "runtime"
         if done[1] == "model.name":
+            return "models"
+    if draft.name == "settings" and done:
+        if done[0] == "provider":
+            return "runtime"
+        if done[0] == "model.name":
             return "models"
     return ""
 
@@ -457,7 +469,7 @@ def _apply_menu(done: List[str]) -> SlashMenu:
             title="/apply",
             question="Show the launch command, or relaunch",
             rows=[
-                _row("/apply", "show", "Print the launch command", "show", "run"),
+                _row("/apply show", "show", "Print the launch command", "show", "run"),
                 _row("/apply --restart", "restart", "relaunch the server", "--restart", "run"),
             ],
         )
@@ -466,7 +478,7 @@ def _apply_menu(done: List[str]) -> SlashMenu:
         return SlashMenu(
             title="/apply › show",
             question="Run this command",
-            rows=[_row("/apply", "show", "Print the launch command", "show", "run")],
+            rows=[_row("/apply show", "show", "Print the launch command", "show", "run")],
         )
     if token in ("restart", "--restart"):
         return SlashMenu(
@@ -475,6 +487,137 @@ def _apply_menu(done: List[str]) -> SlashMenu:
             rows=[_row("/apply --restart", "restart", "relaunch the server", "--restart", "run")],
         )
     return SlashMenu(title="/apply", question="Unknown option", rows=[])
+
+
+_SETTINGS_ROWS = (
+    ("provider", "Runtime"),
+    ("model.name", "Model"),
+    ("model.reasoning_effort", "Thinking level"),
+    ("model.hide_thinking", "Hide thinking text"),
+    ("model.temperature", "Temperature"),
+    ("context", "Context size"),
+    ("kv", "Strata KV type"),
+    ("port", "Port"),
+)
+
+
+def _setting_value(key: str, ctx: SlashContext) -> str:
+    values = {
+        "provider": ctx.provider,
+        "model.name": ctx.model,
+        "model.reasoning_effort": ctx.effort,
+        "model.hide_thinking": ctx.hide_thinking,
+        "model.temperature": ctx.temperature,
+        "context": ctx.context,
+        "kv": ctx.kv,
+        "port": ctx.port,
+    }
+    return values.get(key) or "—"
+
+
+def _settings_value_menu(key: str, ctx: SlashContext) -> SlashMenu:
+    title = f"/settings › {key}"
+    prefix = f"/settings {key}"
+    if key == "provider":
+        return SlashMenu(
+            title=title,
+            question="Choose a runtime",
+            rows=_runtime_rows(prefix, ctx, "run"),
+        )
+    if key == "model.name":
+        rows, question, override = _model_rows(prefix, ctx)
+        return SlashMenu(title=title, question=question, rows=rows, footer_override=override)
+    if key == "model.reasoning_effort":
+        choices = _with_current(_EFFORT_LEVELS, ctx.effort, "Current thinking level")
+        return SlashMenu(
+            title=title,
+            question="Choose a thinking level",
+            rows=_choice_rows(prefix, choices, ctx.effort, "run"),
+        )
+    if key == "model.hide_thinking":
+        return SlashMenu(
+            title=title,
+            question="Choose a value",
+            rows=_choice_rows(prefix, _HIDE, ctx.hide_thinking, "run"),
+        )
+    if key == "model.temperature":
+        choices = _with_current(_TEMPERATURES, ctx.temperature, "Current temperature")
+        rows = _choice_rows(prefix, choices, ctx.temperature, "run")
+        rows.append(_other("Type a temperature"))
+        return SlashMenu(title=title, question="Choose a value", rows=rows)
+    if key == "context":
+        choices = _with_current(_CONTEXT_PRESETS, ctx.context, "Current context")
+        action = "drill" if _needs_restart(ctx, "context") else "run"
+        rows = _choice_rows(prefix, choices, ctx.context, action)
+        rows.append(_other("Type a context size, such as 200k"))
+        return SlashMenu(title=title, question="Choose a context size", rows=rows)
+    if key == "kv":
+        question = "Choose a KV type"
+        if ctx.provider != "strata":
+            question = "Only strata uses this. Choose a KV type"
+        choices = _with_current(_KV_TYPES, ctx.kv, "Current KV type")
+        action = "drill" if _needs_restart(ctx, "kv") else "run"
+        return SlashMenu(
+            title=title,
+            question=question,
+            rows=_choice_rows(prefix, choices, ctx.kv, action),
+        )
+    if key == "port":
+        choices = _with_current(_PORTS, ctx.port, "Current port")
+        action = "drill" if _needs_restart(ctx, "port") else "run"
+        rows = _choice_rows(prefix, choices, ctx.port, action)
+        rows.append(_other("Type a port"))
+        return SlashMenu(title=title, question="Choose a port", rows=rows)
+    return SlashMenu(title=title, question="Unknown setting", rows=[])
+
+
+def _settings_menu(done: List[str], ctx: SlashContext) -> SlashMenu:
+    if not done:
+        rows = [
+            _row(
+                f"/settings {key}",
+                key,
+                _setting_value(key, ctx),
+                key,
+                "drill",
+            )
+            for key, _label in _SETTINGS_ROWS
+        ]
+        return SlashMenu(title="/settings", question="Choose a setting", rows=rows)
+    key = done[0]
+    if key not in {item[0] for item in _SETTINGS_ROWS}:
+        return SlashMenu(title="/settings", question="Unknown setting", rows=[])
+    if len(done) == 1:
+        return _settings_value_menu(key, ctx)
+    value = done[1]
+    prefix = f"/settings {key} {value}"
+    title = f"/settings › {key} › {value}"
+    restart_key = {"model.name": "model", "context": "context", "kv": "kv", "port": "port"}.get(key)
+    if restart_key and _needs_restart(ctx, restart_key):
+        return SlashMenu(
+            title=title,
+            question="Save the setting, or relaunch the server",
+            rows=_restart_rows(prefix),
+        )
+    return SlashMenu(
+        title=title,
+        question="Apply this value",
+        rows=[_row(prefix, value, "Apply this value", value, "run")],
+    )
+
+
+def _tree_menu(ctx: SlashContext) -> SlashMenu:
+    if not ctx.tree:
+        return SlashMenu(
+            title="/tree",
+            question="This session has no messages yet",
+            footer_override="Esc back",
+        )
+    rows = [
+        _row(message_id, label, description, message_id, "pick")
+        for message_id, label, description in ctx.tree
+    ]
+    return SlashMenu(title="/tree", question="Choose a point in this session", rows=rows)
 
 
 def _resume_menu(ctx: SlashContext) -> SlashMenu:
@@ -647,6 +790,10 @@ def _arg_menu(draft: SlashDraft, ctx: SlashContext) -> SlashMenu:
         return _apply_menu(done)
     if name == "config":
         return _config_menu(done, ctx)
+    if name == "settings":
+        return _settings_menu(done, ctx)
+    if name == "tree":
+        return _tree_menu(ctx)
     if name == "resume":
         if done:
             value = done[0]
@@ -699,7 +846,7 @@ def menu_footer(
         return menu.footer_override
     if not menu.rows:
         base = "No matching option · Esc back"
-    elif row is not None and row.action == "run":
+    elif row is not None and row.action in ("run", "pick"):
         base = "↑↓ move · Enter apply · Esc back"
     else:
         base = "↑↓ move · Enter next · Tab fill · Esc back"
@@ -768,7 +915,8 @@ def list_help() -> str:
             continue
         lines.append(f"  /{cmd.name:<10} {cmd.description}")
     lines.append("")
-    lines.append("Type / to open this list. ↑↓ moves. Enter opens the next option or runs.")
+    lines.append("Type / to open the selector. ↑↓ moves. Enter opens the next option or runs.")
+    lines.append("/settings changes a setting. /tree moves within this session.")
     lines.append("Esc goes back one level. Choose other to type a custom value.")
     lines.append(
         "Keys: Enter select · Tab fill · Esc back · Alt+Enter newline · "
