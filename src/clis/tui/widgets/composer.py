@@ -212,6 +212,13 @@ class Composer(Vertical):
             self.mode = mode
             super().__init__()
 
+    class SlashRequested(Message):
+        """The draft starts with /. The app opens the selector."""
+
+        def __init__(self, draft: str) -> None:
+            self.draft = draft
+            super().__init__()
+
     class CommandQueryChanged(Message):
         """Ask the app to show or hide the slash-command list."""
 
@@ -453,20 +460,22 @@ class Composer(Vertical):
     def on_text_area_changed(self, event: TextArea.Changed) -> None:
         if event.text_area is self.input:
             self._sync_placeholder()
+            if self.mode == "shell":
+                self._schedule_ghost_refresh()
+                return
+            self.clear_shell_ghost()
+            if self._slash_query() is not None:
+                self.post_message(self.SlashRequested(self.input.text))
+                return
             if self.mode == "command":
                 self.post_message(self.CommandQueryChanged(self.input.text, visible=True))
-            elif self.mode == "shell":
-                self._schedule_ghost_refresh()
-            else:
-                self.clear_shell_ghost()
-                self._on_agent_text_changed()
 
     def on_composer_input_submit_request(self, event: ComposerInput.SubmitRequest) -> None:
         event.stop()
         if self.busy:
             return
-        if self.mode != "command" and (self._slash_open or self._slash_custom):
-            self._submit_slash()
+        if self._slash_query() is not None:
+            self.post_message(self.SlashRequested(self.input.text))
             return
         text = self.input.text.strip()
         if self.mode == "command" and not text:
@@ -480,9 +489,6 @@ class Composer(Vertical):
         if self._ghost_full:
             self.clear_shell_ghost()
             return
-        if self._slash_open or self._slash_custom:
-            self._pop_slash()
-            return
         self.post_message(self.CancelRequested())
 
     def on_composer_input_interrupt_request(self, event: ComposerInput.InterruptRequest) -> None:
@@ -491,7 +497,8 @@ class Composer(Vertical):
 
     def on_composer_input_tab_request(self, event: ComposerInput.TabRequest) -> None:
         event.stop()
-        self.complete_slash()
+        if self._slash_query() is not None:
+            self.post_message(self.SlashRequested(self.input.text))
 
     def on_composer_input_up_request(self, event: ComposerInput.UpRequest) -> None:
         event.stop()
