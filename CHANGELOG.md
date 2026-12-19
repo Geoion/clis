@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.2 (2026-12-20)
+
+- Typing `/` replaces the composer with a selector. Filter, arrows, Enter, and Esc stay in the selector. Command results stay there too, and the transcript only shows the conversation.
+- `/settings` changes the runtime, model, thinking level, thinking visibility, temperature, context size, Strata KV type, and port.
+- `/tree` moves within the current session. Choosing a user message puts that text back in the composer, and the next send starts a new branch. The other branch stays in the session file. Older sessions that stored one message list still open.
+
 ## 0.2.1 (2026-12-19)
 
 - Slash commands open nested options. `/model` and `/runtime` refresh while the list stays open. `/model`, `/context`, `/kv`, and `/port` can relaunch Strata or Unsloth.
