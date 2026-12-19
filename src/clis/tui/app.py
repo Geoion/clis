@@ -2,9 +2,9 @@
 CLIS Textual application — Oh My Pi / OpenCode–inspired coding agent TUI.
 
 Layout (top → bottom):
-  StatusBar → MessageList → PromptTags → CommandSuggest → Composer
+  StatusBar → MessageList → PromptTags → SlashSelector → Composer
 
-The composer stays in agent mode. Typing / opens the command list.
+The composer stays in agent mode. Typing / replaces it with the selector.
 
 IMPORTANT: use ``_turn_active`` for agent/shell busy state — never ``_running``,
 which collides with Textual App internals.
@@ -29,15 +29,14 @@ from clis.tui.commands import (
     merge_model_probe,
     parse_slash,
     resolve,
-    search_commands,
 )
 from clis.tui.theme import preferred_textual_theme
 from clis.tui.styles import APP_CSS
 from clis.tui.terminal import detect_terminal, warp_hint_message
 from clis.tui.widgets import InputPanel, MessageList, StatusBar
-from clis.tui.widgets.command_suggest import CommandSuggest
 from clis.tui.widgets.composer import Composer
 from clis.tui.widgets.prompt_tags import PromptTags
+from clis.tui.widgets.slash_selector import SlashSelector
 from clis import __version__ as CLIS_VERSION
 
 
@@ -113,6 +112,7 @@ class ClisApp(App):
         # Sequential id for shell card footers (⟦Artifact: N⟧)
         self._shell_artifact = 0
         self._pending_shell_card = None
+        self._composer_restore: Optional[str] = None
         self._token_rate = ""
         # Slash palette live catalogs. Probes run only while that level is open.
         self._live_kind = ""
@@ -158,13 +158,7 @@ class ClisApp(App):
         except Exception as exc:
             return f"Error: {exc}"
         if not arg.strip():
-            label = thinking_level_label(cfg.model.reasoning_effort or "high")
-            shown = "hidden" if cfg.model.hide_thinking else "shown"
-            return (
-                f"Thinking: {label} ({shown})\n"
-                "Set it with /effort off|low|medium|high\n"
-                "Hide the text with /config set model.hide_thinking true"
-            )
+            return ""
         try:
             label = save_thinking_level(self.config_manager, arg)
         except ValueError as exc:
@@ -195,14 +189,14 @@ class ClisApp(App):
             return "\n".join(lines)
         if action == "get":
             if len(parts) < 2:
-                return "Usage: /config get <key>"
+                return ""
             value = self.config_manager.get_config_value(parts[1])
             if parts[1].endswith("reasoning_effort"):
                 value = thinking_level_label(str(value or "high"))
             return f"{parts[1]} = {value}"
         if action == "set":
             if len(parts) < 3:
-                return "Usage: /config set <key> <value>"
+                return ""
             key = parts[1]
             value = " ".join(parts[2:])
             if key.endswith("reasoning_effort"):
@@ -217,7 +211,7 @@ class ClisApp(App):
                 return text
             self.config_manager.set_config_value(key, value)
             return f"Set {key} = {value}"
-        return "Usage: /config list | /config get <key> | /config set <key> <value>"
+        return ""
 
     def compose(self) -> ComposeResult:
         yield StatusBar(id="status")
@@ -254,18 +248,12 @@ class ClisApp(App):
             state="idle",
         )
         self._refresh_prompt_tags()
-        messages = self.query_one("#messages", MessageList)
         if self.session.messages:
-            messages.clear_messages()
-            for msg in self.session.messages:
-                if msg.meta.get("steer"):
-                    continue
-                role = msg.role if msg.role in ("user", "assistant", "tool", "system") else "system"
-                messages.add_message(role, msg.content, meta=msg.meta)
+            self._replay_session()
 
         info = detect_terminal()
         if info.is_warp:
-            messages.add_message("system", warp_hint_message())
+            self.query_one("#messages", MessageList).add_message("system", warp_hint_message())
 
         self.query_one("#composer", Composer).focus_input()
         self._sync_composer_cwd()
@@ -307,11 +295,19 @@ class ClisApp(App):
         messages.add_message("system", f"Thinking: {saved}")
 
     def action_scroll_transcript_up(self) -> None:
-        """PageUp — scroll the transcript while the composer stays focused."""
+        """PageUp — scroll the selector when it is open, otherwise the transcript."""
+        selector = self._selector()
+        if selector.is_open:
+            selector.action_page_up()
+            return
         self.query_one("#messages", MessageList).scroll_page_up(animate=False)
 
     def action_scroll_transcript_down(self) -> None:
-        """PageDown — scroll the transcript while the composer stays focused."""
+        """PageDown — scroll the selector when it is open, otherwise the transcript."""
+        selector = self._selector()
+        if selector.is_open:
+            selector.action_page_down()
+            return
         self.query_one("#messages", MessageList).scroll_page_down(animate=False)
 
     def action_toggle_appearance(self) -> None:
@@ -335,29 +331,38 @@ class ClisApp(App):
             )
 
     def on_composer_submitted(self, event: Composer.Submitted) -> None:
-        """A single-line /command runs locally. Anything else is an agent turn."""
+        """A single-line /command opens the selector. Anything else is an agent turn."""
         text = event.value.strip()
         if not text or self._turn_active:
             return
         if event.mode == "command" or ("\n" not in text and text.startswith("/")):
-            self._run_builtin_command(text)
+            self._open_selector(text)
             return
         self._start_turn(text)
 
-    def on_composer_command_query_changed(self, event: Composer.CommandQueryChanged) -> None:
-        """Show the slash palette and refresh third-party lists while it is open."""
-        suggest = self.query_one("#command-suggest", CommandSuggest)
-        if not event.visible:
-            suggest.hide_panel()
-            self._sync_live_catalog("", visible=False)
+    def on_composer_slash_requested(self, event: Composer.SlashRequested) -> None:
+        """Typing / replaces the composer with the selector."""
+        event.stop()
+        if self._turn_active:
             return
-        if event.option_lines is not None:
-            suggest.show_panel(event.title, event.question, event.option_lines, event.footer)
-        elif event.lines is not None:
-            suggest.show_lines(event.lines)
-        else:
-            suggest.show_query(event.query, selected=event.index)
-        self._sync_live_catalog(event.live, visible=True)
+        self._open_selector(event.draft)
+
+    def on_slash_selector_live_changed(self, event: SlashSelector.LiveChanged) -> None:
+        event.stop()
+        self._sync_live_catalog(event.live, visible=event.visible)
+
+    def on_slash_selector_closed(self, event: SlashSelector.Closed) -> None:
+        event.stop()
+        text = self._composer_restore or ""
+        self._composer_restore = None
+        self._show_composer(text)
+
+    def on_slash_selector_ran(self, event: SlashSelector.Ran) -> None:
+        event.stop()
+        if event.pick:
+            self._pick_tree_entry(event.text)
+            return
+        self._run_builtin_command(event.text)
 
     def _sync_live_catalog(self, live: str, *, visible: bool) -> None:
         """Load current settings once per open menu, and poll only live levels."""
@@ -391,15 +396,16 @@ class ClisApp(App):
 
     def _push_static_context(self) -> None:
         fresh = self._slash_context_from_config()
-        composer = self.query_one("#composer", Composer)
-        old = composer.slash_context
+        selector = self._selector()
+        old = selector.slash_context
         fresh.models = old.models
         fresh.models_state = old.models_state
         fresh.refresh_note = old.refresh_note
         fresh.runtime_status = dict(old.runtime_status)
         fresh.sessions = old.sessions
         fresh.sessions_loaded = old.sessions_loaded
-        composer.set_slash_context(fresh)
+        fresh.tree = self._tree_catalog()
+        selector.set_context(fresh)
 
     def _slash_context_from_config(self) -> SlashContext:
         """Read llm.yaml once for current-value marks. Does not hit the network."""
@@ -430,7 +436,19 @@ class ClisApp(App):
             parsed = urlparse(cfg.api.base_url or "")
             if parsed.port:
                 ctx.port = str(parsed.port)
+        ctx.tree = self._tree_catalog()
         return ctx
+
+    def _tree_catalog(self) -> tuple:
+        rows = []
+        for depth, message, on_path in self.session.tree_rows():
+            preview = " ".join((message.content or "").split())
+            if len(preview) > 42:
+                preview = preview[:42] + "…"
+            mark = "current" if on_path else "branch"
+            label = f"{message.role}: {preview}" if preview else message.role
+            rows.append((message.id, label, f"{'  ' * depth}{mark}"))
+        return tuple(rows)
 
     def _load_slash_sessions(self) -> None:
         rows = []
@@ -441,7 +459,7 @@ class ClisApp(App):
                 rows.append((item.id, f"{title}  {when}".strip()))
         except Exception:
             rows = []
-        self.query_one("#composer", Composer).update_slash_live(
+        self._selector().update_live(
             sessions=tuple(rows),
             sessions_loaded=True,
         )
@@ -468,11 +486,11 @@ class ClisApp(App):
         self._probe_live_catalog(gen, kind, provider, base_url)
 
     def _mark_probe_refresh(self) -> None:
-        composer = self.query_one("#composer", Composer)
+        selector = self._selector()
         changes: dict = {"refresh_note": "Refreshing…"}
-        if self._live_kind == "models" and not composer.slash_context.models:
+        if self._live_kind == "models" and not selector.slash_context.models:
             changes["models_state"] = "loading"
-        composer.update_slash_live(**changes)
+        selector.update_live(**changes)
 
     @work(thread=True)
     def _probe_live_catalog(self, gen: int, kind: str, provider: str, base_url: str) -> None:
@@ -506,17 +524,17 @@ class ClisApp(App):
         self._probe_inflight = False
         if gen != self._probe_gen or self._live_kind != "models":
             return
-        composer = self.query_one("#composer", Composer)
+        selector = self._selector()
         merged, state, note = merge_model_probe(
-            composer.slash_context.models,
+            selector.slash_context.models,
             ok=ok,
             running=running,
             models=names,
         )
-        status = dict(composer.slash_context.runtime_status)
+        status = dict(selector.slash_context.runtime_status)
         if ok:
             status[provider] = "running" if running else "stopped"
-        composer.update_slash_live(
+        selector.update_live(
             models=merged,
             models_state=state,
             refresh_note=note,
@@ -527,24 +545,19 @@ class ClisApp(App):
         self._probe_inflight = False
         if gen != self._probe_gen or self._live_kind != "runtime":
             return
-        composer = self.query_one("#composer", Composer)
+        selector = self._selector()
         if not ok:
-            composer.update_slash_live(refresh_note="Refresh failed")
+            selector.update_live(refresh_note="Refresh failed")
             return
-        composer.update_slash_live(
+        selector.update_live(
             runtime_status=dict(status),
             refresh_note="Updated just now",
         )
 
     def on_composer_mode_changed(self, event: Composer.ModeChanged) -> None:
-        """Show/hide command suggest and mirror mode into the status line."""
-        suggest = self.query_one("#command-suggest", CommandSuggest)
+        """Mirror the composer mode into the status line."""
         composer = self.query_one("#composer", Composer)
         self._sync_composer_cwd()
-        if event.mode == "command":
-            suggest.show_query("")
-        else:
-            suggest.hide_panel()
         if event.mode != "shell":
             composer.clear_shell_ghost()
         self.query_one("#status", StatusBar).update_status(state=f"mode:{event.mode}")
@@ -560,6 +573,11 @@ class ClisApp(App):
 
     def action_ctrl_c(self) -> None:
         """Clear a non-empty draft. Quit only when the next press finds it empty."""
+        selector = self._selector()
+        if selector.is_open:
+            selector.close()
+            self._ctrl_c_quit_armed = False
+            return
         composer = self.query_one("#composer", Composer)
         messages = self.query_one("#messages", MessageList)
         if composer.input.text:
@@ -587,13 +605,13 @@ class ClisApp(App):
                 "system", "Cancelling current turn…"
             )
             return
+        selector = self._selector()
+        if selector.is_open:
+            selector.back()
+            return
         composer = self.query_one("#composer", Composer)
         if composer._ghost_full:
             composer.clear_shell_ghost()
-            return
-        # App priority bindings run before the composer's, so Esc steps back here.
-        if composer.slash_open or composer._slash_custom:
-            composer._pop_slash()
             return
         if composer.input.text.strip():
             composer.clear_input()
@@ -607,89 +625,158 @@ class ClisApp(App):
                 "system", "Nothing to cancel. Ctrl+D to quit."
             )
 
-    def _run_builtin_command(self, text: str) -> None:
-        """Run a built-in command from command mode (with search fallback)."""
+    def _selector(self) -> SlashSelector:
+        return self.query_one("#slash-selector", SlashSelector)
+
+    def _open_selector(self, draft: str) -> None:
+        """Replace the composer with the selector for this slash draft."""
+        composer = self.query_one("#composer", Composer)
+        composer.clear_input()
+        self.query_one("#input-panel", InputPanel).show_selector()
+        context = self._slash_context_from_config()
+        old = self._selector().slash_context
+        context.models = old.models
+        context.models_state = old.models_state
+        context.refresh_note = old.refresh_note
+        context.runtime_status = dict(old.runtime_status)
+        context.sessions = old.sessions
+        context.sessions_loaded = old.sessions_loaded
+        self._selector().open_with(draft, context)
+
+    def _show_composer(self, text: str = "") -> None:
+        """Close path back to an empty composer, or a restored draft."""
+        panel = self.query_one("#input-panel", InputPanel)
+        panel.show_composer()
+        composer = self.query_one("#composer", Composer)
+        composer.clear_input()
+        if text:
+            composer.input.load_text(text)
+            try:
+                composer.input.cursor_location = (0, len(text))
+            except Exception:
+                pass
+            composer._sync_placeholder()
+        composer.focus_input()
+
+    def _replay_session(self) -> None:
+        """Redraw the transcript from the active path."""
         messages = self.query_one("#messages", MessageList)
-        messages.add_message("command", text, classes="msg-user msg-command")
+        messages.clear_messages()
+        if not self.session.messages:
+            messages.show_welcome()
+            return
+        for msg in self.session.messages:
+            if msg.meta.get("steer"):
+                continue
+            role = msg.role if msg.role in ("user", "assistant", "tool", "system") else "system"
+            messages.add_message(role, msg.content, meta=msg.meta)
+
+    def _refresh_model_chrome(self) -> None:
+        self._model_name = self._resolve_model_name()
+        self._refresh_prompt_tags()
+        try:
+            self.query_one("#status", StatusBar).update_status(model=self._model_name)
+        except Exception:
+            pass
+
+    def _settings_command(self, arg: str) -> str:
+        """Apply one /settings row. The caller opens the list when the value is missing."""
+        parts = arg.split()
+        if len(parts) < 2:
+            return ""
+        key = parts[0]
+        value = parts[1]
+        restart = "--restart" in parts[2:]
+        suffix = f"{value} --restart" if restart else value
+        if key == "provider":
+            return self._apply_runtime_command("runtime", value)
+        if key == "model.name":
+            return self._apply_runtime_command("model", suffix)
+        if key == "model.reasoning_effort":
+            return self._set_thinking(value)
+        if key in ("model.hide_thinking", "model.temperature"):
+            self.config_manager.set_config_value(key, value)
+            return f"Set {key} = {value}"
+        if key in ("context", "kv", "port"):
+            return self._apply_runtime_command(key, suffix)
+        return f"Unknown setting: {key}"
+
+    def _needs_selector(self, name: str, arg: str) -> Optional[str]:
+        """Return the draft to open when a command still needs a choice."""
+        token = arg.strip()
+        if name in ("effort", "thinking", "model", "runtime", "context", "kv", "port", "resume"):
+            if not token:
+                return f"/{name} "
+            return None
+        if name == "apply" and not token:
+            return "/apply "
+        if name == "tree":
+            return "/tree "
+        if name == "settings":
+            parts = token.split()
+            if len(parts) < 2:
+                return "/settings " if not parts else f"/settings {parts[0]} "
+            return None
+        if name == "config":
+            parts = token.split()
+            if not parts:
+                return "/config "
+            action = parts[0].lower()
+            if action == "get" and len(parts) < 2:
+                return "/config get "
+            if action == "set" and len(parts) < 3:
+                if len(parts) == 1:
+                    return "/config set "
+                return f"/config set {parts[1]} "
+            if action not in ("list", "get", "set"):
+                return "/config "
+        return None
+
+    def _run_builtin_command(self, text: str) -> None:
+        """Run a built-in command. Results stay in the selector."""
         parsed = parse_slash(text)
+        selector = self._selector()
         if parsed is None:
-            matches = search_commands(text)
-            if len(matches) == 1:
-                self._handle_slash(matches[0].name, "")
-                return
-            if matches:
-                lines = ["Matching commands:", ""]
-                for cmd in matches:
-                    lines.append(f"  /{cmd.name:<10} {cmd.description}")
-                messages.add_message("system", "\n".join(lines))
-                return
-            messages.add_message("system", f"Unknown command: {text!r}. Try /help")
+            if not selector.is_open:
+                self._open_selector("/")
+            selector.set_note(f"Unknown command: {text!r}. Try /help")
             return
         name, arg = parsed
         if resolve(name) is None:
-            matches = search_commands(name)
-            if len(matches) == 1:
-                self._handle_slash(matches[0].name, arg)
-                return
-            if matches:
-                lines = [f"No exact match for {name!r}. Did you mean:", ""]
-                for cmd in matches:
-                    lines.append(f"  /{cmd.name:<10} {cmd.description}")
-                messages.add_message("system", "\n".join(lines))
-                return
-            messages.add_message("system", f"Unknown command: /{name}. Try /help")
+            if not selector.is_open:
+                self._open_selector(text if text.startswith("/") else f"/{text}")
+            selector.set_note(f"Unknown command: /{name}. Try /help")
+            return
+        draft = self._needs_selector(name, arg)
+        if draft is not None:
+            if selector.is_open:
+                selector.return_to(draft)
+            else:
+                self._open_selector(draft)
             return
         self._handle_slash(name, arg)
 
     def _handle_slash(self, name: str, arg: str) -> None:
-        """Dispatch a resolved built-in (handler_key from ``tui.commands``)."""
-        messages = self.query_one("#messages", MessageList)
+        """Dispatch a resolved built-in. Nothing from this path enters the transcript."""
+        selector = self._selector()
         cmd = resolve(name)
         if cmd is None:
-            messages.add_message("system", f"Unknown command: /{name}. Try /help")
+            if not selector.is_open:
+                self._open_selector("/")
+            selector.set_note(f"Unknown command: /{name}. Try /help")
             return
         key = cmd.handler_key
-        if key == "help":
-            messages.add_message("system", list_help())
-        elif key in ("exit", "quit"):
+        if key in ("exit", "quit"):
             self.exit()
-        elif key == "clear":
+            return
+        if key == "clear":
+            messages = self.query_one("#messages", MessageList)
             messages.clear_messages()
             messages.show_welcome()
-        elif key == "effort":
-            messages.add_message("system", self._set_thinking(arg))
-        elif key in ("model", "runtime", "context", "kv", "port", "apply"):
-            text = self._apply_runtime_command(key, arg)
-            messages.add_message("system", text)
-            self._model_name = self._resolve_model_name()
-            self._refresh_prompt_tags()
-            try:
-                self.query_one("#status", StatusBar).update_status(model=self._model_name)
-            except Exception:
-                pass
-        elif key == "config":
-            try:
-                messages.add_message("system", self._config_command(arg))
-            except Exception as exc:
-                messages.add_message("error", f"Failed to update config: {exc}")
-        elif key == "version":
-            messages.add_message("system", f"CLIS {CLIS_VERSION}")
-        elif key == "doctor":
-            messages.add_message(
-                "system",
-                "Run `clis doctor` in a normal terminal for full checks.\n"
-                f"Config present: {self.config_manager.config_exists()}\n"
-                f"Model: {self._model_name}",
-            )
-        elif key == "session":
-            messages.add_message(
-                "system",
-                f"Session {self.session.id}\n"
-                f"cwd: {self.session.cwd}\n"
-                f"messages: {len(self.session.messages)}\n"
-                f"updated: {self.session.updated_at}",
-            )
-        elif key == "new":
+            if selector.is_open:
+                selector.close()
+            return
+        if key == "new":
             self.session = self.session_manager.create()
             self.agent = SessionAgent(
                 session=self.session,
@@ -697,21 +784,22 @@ class ClisApp(App):
                 session_manager=self.session_manager,
                 auto_approve=True,
             )
-            messages.clear_messages()
-            messages.show_welcome()
-            messages.add_message("system", f"New session {self.session.id}")
+            self._replay_session()
             self.query_one("#status", StatusBar).update_status(
                 session_id=self.session.id, state="idle"
             )
             self._refresh_prompt_tags()
-        elif key == "resume":
-            if not arg.strip():
-                messages.add_message("system", "Usage: resume <session_id>")
-                return
+            self._sync_composer_cwd()
+            if selector.is_open:
+                selector.close()
+            return
+        if key == "resume":
             try:
                 self.session = self.session_manager.resume(arg.strip())
             except FileNotFoundError:
-                messages.add_message("system", f"Session not found: {arg.strip()}")
+                if not selector.is_open:
+                    self._open_selector("/resume ")
+                selector.set_note(f"Session not found: {arg.strip()}")
                 return
             self.agent = SessionAgent(
                 session=self.session,
@@ -719,17 +807,122 @@ class ClisApp(App):
                 session_manager=self.session_manager,
                 auto_approve=True,
             )
-            messages.clear_messages()
-            for msg in self.session.messages:
-                if msg.meta.get("steer"):
-                    continue
-                role = msg.role if msg.role in ("user", "assistant", "tool", "system") else "system"
-                messages.add_message(role, msg.content, meta=msg.meta)
-            messages.add_message("system", f"Resumed session {self.session.id}")
+            self._replay_session()
             self.query_one("#status", StatusBar).update_status(
                 session_id=self.session.id, state="idle"
             )
             self._refresh_prompt_tags()
+            self._sync_composer_cwd()
+            if selector.is_open:
+                selector.close()
+            return
+        if key == "help":
+            self._show_selector_view("/help", list_help())
+            return
+        if key == "version":
+            self._show_selector_view("/version", f"CLIS {CLIS_VERSION}")
+            return
+        if key == "doctor":
+            self._show_selector_view(
+                "/doctor",
+                "Run `clis doctor` in a normal terminal for full checks.\n"
+                f"Config present: {self.config_manager.config_exists()}\n"
+                f"Model: {self._model_name}",
+            )
+            return
+        if key == "session":
+            self._show_selector_view(
+                "/session",
+                f"Session {self.session.id}\n"
+                f"cwd: {self.session.cwd}\n"
+                f"messages: {len(self.session.messages)}\n"
+                f"updated: {self.session.updated_at}",
+            )
+            return
+        if key == "config":
+            parts = arg.split()
+            action = parts[0].lower() if parts else "list"
+            if action in ("list", "get"):
+                try:
+                    body = self._config_command(arg or "list")
+                except Exception as exc:
+                    if not selector.is_open:
+                        self._open_selector("/config ")
+                    selector.set_note(f"Failed: {exc}")
+                    return
+                self._show_selector_view("/config", body)
+                return
+        if key == "apply" and "--restart" not in arg.split() and arg.strip() not in ("restart",):
+            text = self._apply_runtime_command("apply", "")
+            self._show_selector_view("/apply", text)
+            return
+        try:
+            note = self._apply_slash(key, arg)
+        except Exception as exc:
+            if not selector.is_open:
+                self._open_selector(f"/{name} ")
+            selector.set_note(f"Failed: {exc}")
+            return
+        if note.startswith("Error:") or note.startswith("Unknown") or note.startswith("Failed"):
+            if not selector.is_open:
+                self._open_selector(f"/{name} ")
+            selector.set_note(note)
+            return
+        self._refresh_model_chrome()
+        if "--restart" in arg.split() or key == "apply":
+            if selector.is_open:
+                selector.close()
+            return
+        if not selector.is_open:
+            self._open_selector("/settings " if key == "settings" else f"/{name} ")
+            selector = self._selector()
+        if key == "settings":
+            selector.return_to("/settings ")
+        self._push_static_context()
+        selector.set_note(note)
+
+    def _apply_slash(self, key: str, arg: str) -> str:
+        if key == "effort":
+            return self._set_thinking(arg)
+        if key in ("model", "runtime", "context", "kv", "port", "apply"):
+            return self._apply_runtime_command(key, arg)
+        if key == "config":
+            return self._config_command(arg)
+        if key == "settings":
+            return self._settings_command(arg)
+        return f"Unknown command: /{key}"
+
+    def _show_selector_view(self, title: str, body: str) -> None:
+        selector = self._selector()
+        if not selector.is_open:
+            self._open_selector("/")
+        selector.show_view(title, body)
+
+    def _pick_tree_entry(self, message_id: str) -> None:
+        """Move the active leaf. A user entry returns to the composer for a new branch."""
+        message = self.session.entry(message_id)
+        selector = self._selector()
+        if message is None:
+            selector.set_note("That entry is no longer in this session")
+            return
+        if message.role == "user":
+            restored = self.session.rewind_before(message_id)
+            self.session_manager.save(self.session)
+            self._replay_session()
+            self._composer_restore = restored.content
+            if selector.is_open:
+                selector.close()
+            else:
+                self._show_composer(restored.content)
+            return
+        self.session.move_leaf(message_id)
+        self.session_manager.save(self.session)
+        self._replay_session()
+        self._composer_restore = ""
+        if selector.is_open:
+            selector.close()
+        else:
+            self._show_composer()
 
     def action_toggle_shell_output(self) -> None:
         """Ctrl+O — expand/collapse Oh My Pi–style shell output cards."""
