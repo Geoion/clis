@@ -483,6 +483,7 @@ class LocalToolLoop:
                         store,
                         summarize=None,
                     )
+                session.adopt_active_path()
                 messages = [ChatMessage(role="system", content=system_text)] + [
                     message for message in packed if message.role != "system"
                 ]
