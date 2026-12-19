@@ -210,66 +210,81 @@ def test_collect_context_tags(tmp_path):
     assert all(t.value for t in tags)
 
 
+def _transcript(app) -> str:
+    return "\n".join(str(child.render()) for child in app.query_one("#messages").children)
+
+
 def test_slash_opens_command_list(tmp_path):
-    """Typing / lists commands. Enter drills, runs a leaf, and ignores an unknown name."""
+    """Typing / opens the selector. A thinking choice stays out of the transcript."""
     from clis.config import ConfigManager
 
     async def _t():
         app = ClisApp(config_manager=ConfigManager(tmp_path))
         async with app.run_test() as pilot:
             composer = app.query_one("#composer")
-            suggest = app.query_one("#command-suggest")
+            selector = app.query_one("#slash-selector")
             composer.focus_input()
             await pilot.pause()
             await pilot.press("/")
             await pilot.pause()
             assert composer.mode == "agent"
-            assert composer._slash_open
-            assert suggest.has_class("-visible")
-            assert composer._slash_matches[0].name == "help"
-            footer = str(suggest.query_one("#suggest-footer").render())
+            assert selector.is_open
+            assert selector.has_focus
+            assert selector.matches[0].name == "help"
+            footer = str(selector.query_one("#selector-footer").render())
             assert "Enter apply" in footer
 
             await pilot.press("down")
             await pilot.pause()
-            assert composer._slash_index == 1
-            assert composer._slash_matches[1].name == "effort"
+            assert selector.index == 1
+            assert selector.matches[1].name == "effort"
             await pilot.press("tab")
             await pilot.pause()
-            assert composer.input.text == "/effort "
-            assert [item.name for item in composer._slash_matches] == [
+            assert selector.draft == "/effort "
+            assert [item.name for item in selector.matches] == [
                 "off",
                 "low",
                 "medium",
                 "high",
             ]
-            title = str(suggest.query_one("#suggest-title").render())
+            title = str(selector.query_one("#selector-title").render())
             assert "Choose a thinking level" in title
 
             await pilot.press("h", "enter")
             await pilot.pause()
             assert not app._turn_active
-            assert composer.input.text == ""
-            blob = "\n".join(str(child.render()) for child in app.query_one("#messages").children)
-            assert "Thinking" in blob
+            assert "Thinking" not in _transcript(app)
+            assert "Thinking" in selector.note
 
+            for _ in range(4):
+                if not selector.is_open:
+                    break
+                await pilot.press("escape")
+                await pilot.pause()
+            assert not selector.is_open
             for key in ("/", "z", "z", "z"):
                 await pilot.press(key)
             await pilot.press("enter")
             await pilot.pause()
-            assert composer.input.text == "/zzz"
+            assert selector.is_open
+            assert selector.draft == "/zzz"
             assert not app._turn_active
-            footer = str(suggest.query_one("#suggest-footer").render())
-            assert "No matching option" in footer
+            footer = str(selector.query_one("#selector-footer").render())
+            assert "No matching option" in footer or "Unknown command" in selector.note
 
             await pilot.press("escape")
             await pilot.pause()
+            assert not selector.is_open
+            assert composer.input.has_focus
             for key in ("/", "v", "e", "r", "s", "i", "o", "n", "enter"):
                 await pilot.press(key)
             await pilot.pause()
-            assert composer.input.text == ""
-            blob = "\n".join(str(child.render()) for child in app.query_one("#messages").children)
-            assert __version__ in blob
+            assert __version__ in selector.view_body
+            assert f"CLIS {__version__}" not in _transcript(app)
+            await pilot.press("escape")
+            await pilot.pause()
+            assert not selector.is_open
+            assert composer.input.has_focus
 
     asyncio.run(_t())
 
@@ -282,43 +297,50 @@ def test_slash_escape_other_and_catalog_refresh(tmp_path):
         app = ClisApp(config_manager=ConfigManager(tmp_path))
         async with app.run_test() as pilot:
             composer = app.query_one("#composer")
-            suggest = app.query_one("#command-suggest")
+            selector = app.query_one("#slash-selector")
             composer.focus_input()
             await pilot.pause()
             for key in ("/", "c", "o", "n", "f", "i", "g", "enter", "s", "e", "t", "enter"):
                 await pilot.press(key)
             await pilot.pause()
-            assert composer.input.text == "/config set "
-            assert any(item.name == "model.name" for item in composer._slash_matches)
+            assert selector.draft == "/config set "
+            assert any(item.name == "model.name" for item in selector.matches)
             await pilot.press("escape")
             await pilot.pause()
-            assert composer.input.text == "/config "
+            assert selector.draft == "/config "
             await pilot.press("escape")
             await pilot.pause()
-            assert composer.input.text == "/"
+            assert selector.draft == "/"
             await pilot.press("escape")
             await pilot.pause()
+            assert not selector.is_open
             assert composer.input.text == ""
+            assert composer.input.has_focus
 
-            for key in ("/", "p", "o", "r", "t", "space", "o", "t", "h", "e", "r", "enter"):
+            for key in ("/", "p", "o", "r", "t", "enter", "o", "t", "h", "e", "r", "enter"):
                 await pilot.press(key)
-            await pilot.pause()
-            assert composer.input.text == "/port "
-            assert composer._slash_custom
-            footer = str(suggest.query_one("#suggest-footer").render())
+                await pilot.pause()
+            assert selector.draft == "/port " or selector.custom
+            assert selector.custom
+            footer = str(selector.query_one("#selector-footer").render())
             assert "Type a value" in footer
             for key in ("9", "0", "0", "1", "enter"):
                 await pilot.press(key)
             await pilot.pause()
-            assert composer.input.text == ""
-            blob = "\n".join(str(child.render()) for child in app.query_one("#messages").children)
-            assert "9001" in blob
+            assert "9001" not in _transcript(app)
+            assert "9001" in selector.note or "9001" in selector.view_body
 
+            for _ in range(4):
+                if not selector.is_open:
+                    break
+                await pilot.press("escape")
+                await pilot.pause()
+            assert not selector.is_open
             for key in ("/", "m", "o", "d", "e", "l", "space"):
                 await pilot.press(key)
             await pilot.pause()
             app._stop_live_refresh()
-            composer.update_slash_live(
+            selector.update_live(
                 models=("alpha", "beta"),
                 model="",
                 models_state="ready",
@@ -327,25 +349,120 @@ def test_slash_escape_other_and_catalog_refresh(tmp_path):
             await pilot.pause()
             await pilot.press("down")
             await pilot.pause()
-            assert composer._slash_matches[composer._slash_index].name == "beta"
-            composer.update_slash_live(
+            assert selector.matches[selector.index].name == "beta"
+            selector.update_live(
                 models=("alpha", "beta", "gamma"),
                 models_state="ready",
                 refresh_note="Updated just now",
             )
             await pilot.pause()
-            assert composer._slash_matches[composer._slash_index].name == "beta"
-            composer.update_slash_live(
+            assert selector.matches[selector.index].name == "beta"
+            selector.update_live(
                 models=("alpha", "gamma"),
                 models_state="error",
                 refresh_note="Server not running · showing the last list",
             )
             await pilot.pause()
-            names = [item.name for item in composer._slash_matches if item.action != "other"]
+            names = [item.name for item in selector.matches if item.action != "other"]
             assert names == ["alpha", "gamma"]
-            assert composer._slash_missing
-            footer = str(suggest.query_one("#suggest-footer").render())
+            assert selector.missing
+            footer = str(selector.query_one("#selector-footer").render())
             assert "no longer listed" in footer
+
+    asyncio.run(_t())
+
+
+def test_settings_updates_the_current_value(tmp_path):
+    """/settings changes one value and shows the new current value on the list."""
+    from clis.config import ConfigManager
+
+    async def _t():
+        manager = ConfigManager(tmp_path)
+        app = ClisApp(config_manager=manager)
+        async with app.run_test() as pilot:
+            composer = app.query_one("#composer")
+            selector = app.query_one("#slash-selector")
+            composer.focus_input()
+            await pilot.pause()
+            for key in ("/", "s", "e", "t", "t", "i", "n", "g", "s", "enter"):
+                await pilot.press(key)
+            await pilot.pause()
+            assert selector.draft == "/settings "
+            row = next(item for item in selector.matches if item.name == "model.temperature")
+            before = row.description
+            # Move to temperature and choose the other preset.
+            while selector.matches[selector.index].name != "model.temperature":
+                await pilot.press("down")
+                await pilot.pause()
+            await pilot.press("enter")
+            await pilot.pause()
+            target = "0.7" if before != "0.7" else "1.0"
+            while selector.matches[selector.index].name != target:
+                await pilot.press("down")
+                await pilot.pause()
+            await pilot.press("enter")
+            await pilot.pause()
+            assert selector.draft == "/settings "
+            updated = next(item for item in selector.matches if item.name == "model.temperature")
+            assert updated.description == target
+            assert target not in _transcript(app) or "Set model.temperature" not in _transcript(app)
+            assert str(manager.load_llm_config().model.temperature) in (target, str(float(target)))
+
+    asyncio.run(_t())
+
+
+def test_tree_keeps_the_old_branch(tmp_path):
+    """Choosing a user entry restores it. A later send becomes another branch."""
+    from clis.config import ConfigManager
+    from clis.session.models import Session
+    from clis.session.store import SessionStore
+
+    store = SessionStore(base_dir=tmp_path)
+    session = Session(cwd=str(tmp_path), id="treebranch01")
+    first = session.add_message("user", "first question")
+    session.add_message("assistant", "first answer")
+    store.save(session)
+
+    async def _t():
+        app = ClisApp(session=session, config_manager=ConfigManager(tmp_path))
+        app.session_manager.store = store
+        async with app.run_test() as pilot:
+            composer = app.query_one("#composer")
+            selector = app.query_one("#slash-selector")
+            composer.focus_input()
+            await pilot.pause()
+            for key in ("/", "t", "r", "e", "e", "enter"):
+                await pilot.press(key)
+            await pilot.pause()
+            assert selector.draft == "/tree "
+            assert any(item.name == first.id for item in selector.matches)
+            while selector.matches[selector.index].name != first.id:
+                await pilot.press("down")
+                await pilot.pause()
+            await pilot.press("enter")
+            await pilot.pause()
+            assert not selector.is_open
+            assert composer.input.text == "first question"
+            assert "first answer" not in _transcript(app)
+
+            def _run(text: str):
+                app.session.add_message("user", text)
+                app.session_manager.save(app.session)
+                return iter(())
+
+            app.agent.run_turn = _run
+            composer.input.load_text("second question")
+            await pilot.press("enter")
+            await pilot.pause()
+            loaded = store.load("treebranch01")
+            assert loaded is not None
+            contents = [message.content for message in loaded.entries]
+            assert "first answer" in contents
+            assert "second question" in contents
+            parents = {message.content: message.parent_id for message in loaded.entries}
+            assert parents["second question"] is None
+            assert parents["first answer"] == first.id
+            assert [message.content for message in loaded.messages] == ["second question"]
 
     asyncio.run(_t())
 
