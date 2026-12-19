@@ -4,7 +4,7 @@ Local coding agent for Ollama, Strata, and Unsloth.
 
 [![Python Version](https://img.shields.io/badge/python-3.8%2B-blue)](https://www.python.org/downloads/)
 [![License](https://img.shields.io/badge/license-Apache%202.0-green)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.2.1-orange)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.2.2-orange)](CHANGELOG.md)
 
 CLIS runs against a local LLM on this machine: Ollama, Strata, or Unsloth.
 
@@ -62,19 +62,21 @@ clis -p "find TODOs in Python files"
 
 ### TUI
 
-The composer stays on the agent. On open, CLIS is drawn one letter at a time, then the version. Type `/` for built-in commands. The background is transparent and defaults to `textual-ansi`, so it follows the terminal appearance.
+The composer stays on the agent. On open, CLIS is drawn one letter at a time, then the version. Type `/` to replace the composer with the command selector. Command results stay in the selector. The transcript only shows the conversation. The background is transparent and defaults to `textual-ansi`, so it follows the terminal appearance.
 
 | Action | How |
 |--------|-----|
 | Send | Enter |
 | Newline | Alt+Enter / Ctrl+J |
 | Open commands | Type `/` |
-| Move in the list | ↑↓ |
+| Move in the selector | ↑↓ |
+| Filter the selector | Type while it is open |
 | Open the next option | Enter or Tab on a command that has options |
 | Run the highlighted value | Enter |
 | Back one level | Esc |
 | Type a custom value | Choose `other`, type it, then Enter |
-| Cancel turn / close the list | Esc, once the list is closed |
+| Close the selector | Esc on the first level. The composer comes back empty |
+| Cancel turn | Esc, once the selector is closed |
 | Clear the draft | Ctrl+C |
 | Quit | Ctrl+D, or Ctrl+C again when the draft is empty. `/exit` |
 | Hide thinking | Ctrl+T toggles `model.hide_thinking` |
@@ -94,12 +96,16 @@ Slash commands:
 | `/apply` | Show or run the launch command. `--restart` relaunches |
 | `/effort`, `/thinking` | Thinking level: `off`, `low`, `medium`, `high` |
 | `/config` | `list`, `get <key>`, `set <key> <value>` on `~/.clis/config/llm.yaml` |
+| `/settings` | Change runtime, model, thinking, temperature, context, KV, or port |
+| `/tree` | Move to an earlier point in this session and keep the other branch |
 | `/session`, `/new`, `/resume` | Current session, a new session, or resume by id |
 | `/clear` | Clear the message view |
 | `/doctor`, `/version`, `/help` | Health check, version, command list |
 | `/exit` | Quit |
 
-Choosing `/model` or `/runtime` refreshes that list while it stays open. Ollama, Strata, and Unsloth are read from the server that is already running. A failed refresh keeps the previous list. `/model`, `/context`, `/kv`, and `/port` ask whether to relaunch when the runtime is Strata or Unsloth.
+Choosing `/model` or `/runtime` refreshes that list while the selector stays open. Ollama, Strata, and Unsloth are read from the server that is already running. A failed refresh keeps the previous list. `/model`, `/context`, `/kv`, and `/port` ask whether to relaunch when the runtime is Strata or Unsloth. A finished setting updates the status bar. `/help`, `/version`, `/session`, `/doctor`, and `/config list` show their text in the selector until Esc.
+
+`/tree` marks the current path. Choosing a user message puts that text back in the composer, and the next send starts a new branch. Choosing an assistant message or a tool result continues from that point. The other branch stays in the session file.
 
 `model.reasoning_effort` is the thinking switch. `model.hide_thinking` only hides the transcript.
 
