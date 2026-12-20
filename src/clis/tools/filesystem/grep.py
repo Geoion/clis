@@ -77,7 +77,9 @@ def _search_python(
     max_results: int,
     context_lines: int,
 ) -> Tuple[List[Dict[str, Any]], int]:
-    cwd = Path.cwd()
+    from clis.tools.workspace import workspace_cwd
+
+    cwd = Path(workspace_cwd())
     results: List[Dict[str, Any]] = []
     files_searched = 0
     workers = min(8, os.cpu_count() or 1)
@@ -236,7 +238,9 @@ class GrepTool(Tool):
             ToolResult with search results
         """
         try:
-            path_obj = Path(path).expanduser()
+            from clis.tools.workspace import resolve_path
+
+            path_obj = resolve_path(path)
             
             if not path_obj.exists():
                 return ToolResult(
