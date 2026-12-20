@@ -6,7 +6,7 @@ from textual.widgets import Static
 
 
 class StatusBar(Static):
-    """Top status line: model | session | cwd | state."""
+    """Top status line: model | cwd | state."""
 
     DEFAULT_CSS = """
     StatusBar {
@@ -22,7 +22,6 @@ class StatusBar(Static):
     def __init__(self, **kwargs):
         super().__init__("", **kwargs)
         self._model = "—"
-        self._session_id = "—"
         self._cwd = "—"
         self._state = "idle"
         self._timing = ""
@@ -35,10 +34,9 @@ class StatusBar(Static):
         state: Optional[str] = None,
         timing: Optional[str] = None,
     ) -> None:
+        del session_id
         if model is not None:
             self._model = model
-        if session_id is not None:
-            self._session_id = session_id
         if cwd is not None:
             self._cwd = cwd
         if state is not None:
@@ -50,9 +48,7 @@ class StatusBar(Static):
             short_cwd = "…" + short_cwd[-39:]
         timing_part = f" [dim]│[/] {self._timing}" if self._timing else ""
         self.update(
-            f" [bold cyan]CLIS[/]  "
-            f"[dim]│[/] {self._model} "
-            f"[dim]│[/] session:{self._session_id} "
+            f" {self._model} "
             f"[dim]│[/] [dim]{short_cwd}[/] "
             f"[dim]│[/] {self._state}"
             f"{timing_part} "
