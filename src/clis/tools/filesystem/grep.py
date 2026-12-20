@@ -2,14 +2,113 @@
 Grep tool - enhanced code search with regex support.
 """
 
+import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Pattern, Sequence, Tuple
 
 from clis.tools.base import Tool, ToolResult
 from clis.utils.logger import get_logger
 
 logger = get_logger(__name__)
+
+
+def _display_path(path: Path, cwd: Path) -> str:
+    try:
+        return str(path.relative_to(cwd))
+    except ValueError:
+        return str(path)
+
+
+def _read_text(path: Path) -> Optional[str]:
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None
+    if b"\0" in data[:8192]:
+        return None
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+def _scan_file(
+    path: Path,
+    compiled: Pattern[str],
+    context_lines: int,
+    cwd: Path,
+    limit: int,
+) -> List[Dict[str, Any]]:
+    text = _read_text(path)
+    if text is None or limit <= 0:
+        return []
+    lines = text.splitlines()
+    display = _display_path(path, cwd)
+    hits: List[Dict[str, Any]] = []
+    for line_num, line in enumerate(lines, 1):
+        if not compiled.search(line):
+            continue
+        context_before = []
+        context_after = []
+        if context_lines > 0:
+            start_idx = max(0, line_num - context_lines - 1)
+            end_idx = min(len(lines), line_num + context_lines)
+            context_before = [(i + 1, lines[i]) for i in range(start_idx, line_num - 1)]
+            context_after = [(i + 1, lines[i]) for i in range(line_num, end_idx)]
+        hits.append(
+            {
+                "file": display,
+                "line": line_num,
+                "content": line,
+                "context_before": context_before,
+                "context_after": context_after,
+            }
+        )
+        if len(hits) >= limit:
+            break
+    return hits
+
+
+def _search_python(
+    files: Sequence[Path],
+    compiled: Pattern[str],
+    max_results: int,
+    context_lines: int,
+) -> Tuple[List[Dict[str, Any]], int]:
+    cwd = Path.cwd()
+    results: List[Dict[str, Any]] = []
+    files_searched = 0
+    workers = min(8, os.cpu_count() or 1)
+    if workers <= 1 or len(files) < 32:
+        for path in files:
+            if len(results) >= max_results:
+                break
+            files_searched += 1
+            room = max_results - len(results)
+            results.extend(_scan_file(path, compiled, context_lines, cwd, room))
+        return results, files_searched
+
+    batch = workers * 8
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for start in range(0, len(files), batch):
+            if len(results) >= max_results:
+                break
+            chunk = files[start : start + batch]
+            scanned = list(
+                pool.map(
+                    lambda path: _scan_file(path, compiled, context_lines, cwd, max_results),
+                    chunk,
+                )
+            )
+            files_searched += len(chunk)
+            for hits in scanned:
+                room = max_results - len(results)
+                if room <= 0:
+                    break
+                results.extend(hits[:room])
+    return results, files_searched
 
 
 def render_grep_matches(
@@ -183,91 +282,19 @@ class GrepTool(Tool):
                     error=f"Invalid regex pattern: {e}"
                 )
             
-            # Search files
-            results = []
-            files_searched = 0
-            
-            # Determine files to search
+            from clis.tools.filesystem.walk import iter_files
+
             if path_obj.is_file():
                 files_to_search = [path_obj]
             else:
-                # Handle multiple file patterns (e.g., "*.py,*.js" or "*.{py,js}")
-                if ',' in file_pattern or '{' in file_pattern:
-                    # Parse multiple patterns
-                    patterns = []
-                    if '{' in file_pattern and '}' in file_pattern:
-                        # Handle brace expansion: *.{py,js,ts} -> *.py, *.js, *.ts
-                        import re as re_module
-                        match = re_module.match(r'(.*)\{([^}]+)\}(.*)', file_pattern)
-                        if match:
-                            prefix, extensions, suffix = match.groups()
-                            patterns = [f"{prefix}{ext}{suffix}" for ext in extensions.split(',')]
-                        else:
-                            patterns = [file_pattern]
-                    else:
-                        # Handle comma-separated: *.py,*.js
-                        patterns = [p.strip() for p in file_pattern.split(',')]
-                    
-                    # Search with all patterns
-                    files_to_search = []
-                    for pattern in patterns:
-                        files_to_search.extend(path_obj.rglob(pattern))
-                else:
-                    # Single pattern
-                    files_to_search = list(path_obj.rglob(file_pattern))
-            
-            for file_path in files_to_search:
-                if not file_path.is_file():
-                    continue
-                
-                # Skip hidden files and common ignore patterns
-                if any(part.startswith('.') for part in file_path.parts):
-                    continue
-                
-                files_searched += 1
-                
-                try:
-                    with open(file_path, 'r', encoding='utf-8') as f:
-                        lines = f.readlines()
-                    
-                    # Search in file
-                    for line_num, line in enumerate(lines, 1):
-                        if compiled_pattern.search(line):
-                            # Get context lines
-                            context_before = []
-                            context_after = []
-                            
-                            if context_lines > 0:
-                                start_idx = max(0, line_num - context_lines - 1)
-                                end_idx = min(len(lines), line_num + context_lines)
-                                
-                                context_before = [
-                                    (i + 1, lines[i].rstrip())
-                                    for i in range(start_idx, line_num - 1)
-                                ]
-                                context_after = [
-                                    (i + 1, lines[i].rstrip())
-                                    for i in range(line_num, end_idx)
-                                ]
-                            
-                            results.append({
-                                'file': str(file_path.relative_to(Path.cwd()) if file_path.is_relative_to(Path.cwd()) else file_path),
-                                'line': line_num,
-                                'content': line.rstrip(),
-                                'context_before': context_before,
-                                'context_after': context_after
-                            })
-                            
-                            if len(results) >= max_results:
-                                break
-                
-                except (UnicodeDecodeError, PermissionError, OSError):
-                    # Skip binary files, permission errors, etc.
-                    continue
-                
-                if len(results) >= max_results:
-                    break
-            
+                files_to_search = list(iter_files(path_obj, file_pattern, recursive=True))
+
+            results, files_searched = _search_python(
+                files_to_search,
+                compiled_pattern,
+                max_results,
+                context_lines,
+            )
             return render_grep_matches(pattern, path, results, files_searched, max_results)
         
         except Exception as e:
