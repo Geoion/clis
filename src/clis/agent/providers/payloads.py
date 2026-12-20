@@ -533,6 +533,13 @@ class StreamAssembler:
             slot["arguments"] += str(arguments)
 
 
+def format_occupancy(packed: int, window: int) -> str:
+    """Packed tokens against the live window. Kept beside the rate formatter."""
+    from clis.agent.prefill_progress import format_occupancy as _format
+
+    return _format(packed, window)
+
+
 def format_token_rate(result: ChatResult) -> str:
     """One speed and one token total.
 
