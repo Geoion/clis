@@ -30,6 +30,51 @@ from clis.agent.providers.payloads import read_model_context
 
 logger = logging.getLogger(__name__)
 
+# Strata launch names the size and the family. The server reports a different
+# id, ``<family>-<size>``. ``strata launch --model`` rejects that served id.
+_STRATA_FAMILIES = (
+    (
+        "qwen4-35b-a3b",
+        "Compact",
+        (
+            "Compact",
+            "Balanced",
+            "Ultra",
+            "UD-Q4_K_XL",
+            "UD-IQ4_XS",
+            "UD-IQ3_XXS",
+            "UD-Q5_K_XL",
+            "UD-Q6_K_XL",
+            "UD-Q8_K_XL",
+            "GSQ-RCO-IQ2_S",
+            "GSQ-RCO-IQ3_XXS",
+            "GSQ-RCO-IQ3_S",
+        ),
+    ),
+    ("hy4-flash", "SQ-64", ("SQ-64", "SQ-96", "SQ-128")),
+    (
+        "inkling-2-mini",
+        "SQ-20",
+        (
+            "SQ-20",
+            "SQ-15",
+            "SQ-10",
+            "GSQ-RCO-IQ3_S",
+            "UD-Q8_K_XL",
+            "UD-Q4_K_XL",
+            "UD-Q4_K_M",
+            "UD-IQ4_XS",
+            "UD-Q3_K_XL",
+            "UD-IQ3_XXS",
+            "UD-Q2_K_XL",
+            "UD-IQ2_XXS",
+            "UD-IQ1_M",
+            "UD-IQ1_S",
+        ),
+    ),
+    ("ling-3.2-air", "SQ-96", ("SQ-96",)),
+)
+
 
 @dataclass
 class RuntimeResult:
@@ -53,6 +98,10 @@ def _split_restart(arg: str) -> tuple:
 
 
 def desired_context_token(config: LLMConfig) -> int:
+    # Strata launch reads ``runtime.context``. ``ctx_size`` is the Unsloth flag
+    # and must not override a Strata window that was saved separately.
+    if config.provider == "strata" and config.runtime.context:
+        return min(parse_context_size(config.runtime.context), QWEN4_WINDOW_CEILING)
     if config.runtime.ctx_size:
         return min(int(config.runtime.ctx_size), QWEN4_WINDOW_CEILING)
     if config.runtime.context:
@@ -60,8 +109,73 @@ def desired_context_token(config: LLMConfig) -> int:
     return resolve_desired_window(config)
 
 
+def strata_names(raw: str, family: Optional[str] = None) -> tuple:
+    """Map a Strata name onto launch flags and the id the server reports.
+
+    Returns ``(family, launch_model, api_model)``. A served id such as
+    ``qwen4-35b-a3b-ultra`` becomes family ``qwen4-35b-a3b`` and launch model
+    ``ultra``. A size that belongs to only one family fills the family in.
+    An unknown name is returned unchanged.
+    """
+    text = (raw or "").strip()
+    if not text:
+        return family, text, text
+    low = text.lower()
+    chosen = (family or "").strip().lower() or None
+
+    for fam, default_build, builds in _STRATA_FAMILIES:
+        if chosen and chosen != fam:
+            continue
+        if low == fam:
+            launch = default_build.lower()
+            return fam, launch, f"{fam}-{launch}"
+        prefix = fam + "-"
+        if low.startswith(prefix):
+            build_key = low[len(prefix) :]
+            for build in builds:
+                if build_key == build.lower():
+                    launch = build.lower()
+                    return fam, launch, f"{fam}-{launch}"
+
+    matches = []
+    for fam, _default_build, builds in _STRATA_FAMILIES:
+        if chosen and chosen != fam:
+            continue
+        for build in builds:
+            if low == build.lower():
+                launch = build.lower()
+                matches.append((fam, launch, f"{fam}-{launch}"))
+    if len(matches) == 1:
+        return matches[0]
+    if chosen:
+        return chosen, text, text
+    return family, text, text
+
+
+def align_strata_launch(config: LLMConfig) -> LLMConfig:
+    """Rewrite Strata launch fields so they match ``strata launch``.
+
+    ``model.name`` stays the id used in chat requests. ``runtime.model`` and
+    ``runtime.family`` become the ``--model`` and ``--family`` values.
+    """
+    if config.provider != "strata":
+        return config
+    raw = config.runtime.model or config.model.name
+    if not raw:
+        return config
+    family, launch, api = strata_names(raw, config.runtime.family)
+    if launch:
+        config.runtime.model = launch
+    if family:
+        config.runtime.family = family
+    if api:
+        config.model.name = api
+    return config
+
+
 def strata_argv(config: LLMConfig, *, plan: bool = False, restart: bool = False) -> List[str]:
     """``strata launch`` with the flags stored on the config."""
+    align_strata_launch(config)
     tokens = desired_context_token(config)
     argv = ["strata", "launch"]
     if config.runtime.family:
@@ -417,6 +531,8 @@ def handle_runtime_command(
         if not is_local_provider(value):
             return RuntimeResult(message=f"Unknown runtime {value}. Use ollama, strata, or unsloth.", argv=[], ok=False)
         apply_local_profile(config, value)
+        if value == "strata":
+            align_strata_launch(config)
         config_manager.save_llm_config(config)
         return RuntimeResult(
             message=(
@@ -445,6 +561,8 @@ def handle_runtime_command(
             return RuntimeResult(message="\n".join(lines), argv=launch_argv(config))
         config.model.name = value
         config.runtime.model = value
+        if config.provider == "strata":
+            align_strata_launch(config)
         config_manager.save_llm_config(config)
         if config.provider == "ollama":
             return RuntimeResult(
