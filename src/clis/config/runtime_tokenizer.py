@@ -23,6 +23,7 @@ _DISCOVER_TIMEOUT = 2
 _COUNT_TIMEOUT = 5
 
 _bound = False
+_bound_key: tuple[str, str, str] | None = None
 _counts: dict[str, int] = {}
 _http_tokenize: str | None = None
 _strata_count_url: str | None = None
@@ -31,8 +32,9 @@ _strata_baseline: int | None = None
 
 def reset_runtime_tokenizer() -> None:
     """Drop the bound tokenizer. Tests call this between cases."""
-    global _bound, _http_tokenize, _strata_count_url, _strata_baseline
+    global _bound, _bound_key, _http_tokenize, _strata_count_url, _strata_baseline
     _bound = False
+    _bound_key = None
     _counts.clear()
     _http_tokenize = None
     _strata_count_url = None
@@ -44,9 +46,17 @@ def reset_runtime_tokenizer() -> None:
 
 def bind_runtime(config: LLMConfig) -> None:
     """Read the current runtime tokenizer, or keep the character estimate."""
+    global _bound, _bound_key
+    key = (
+        config.provider,
+        config.api.base_url or "",
+        config.model.name or "",
+    )
+    if _bound and _bound_key == key:
+        return
     reset_runtime_tokenizer()
-    global _bound
     _bound = True
+    _bound_key = key
     try:
         _bind(config)
     except Exception:
