@@ -171,16 +171,22 @@ class PromptTags(Horizontal):
         model: Optional[str] = None,
         session_id: Optional[str] = None,
         rate: Optional[str] = None,
+        todos: Optional[int] = None,
     ) -> None:
         """Recompute context tags. ``rate`` is tok/s, shown after the folder."""
         if rate is not None:
             self._rate = rate
+        if todos is not None:
+            self._todos = todos
         tags = collect_context_tags(cwd=cwd, model=model, session_id=session_id)
         parts: List[str] = []
         shown_rate = getattr(self, "_rate", "")
+        open_todos = getattr(self, "_todos", 0)
         for tag in tags:
             parts.append(tag.render_markup())
             if tag.key == "path" and shown_rate:
                 parts.append(f"[dim]{shown_rate}[/]")
+        if open_todos:
+            parts.append(f"[dim]todo {open_todos}[/]")
         sep = "[dim] · [/]"
         self.query_one("#prompt-tags-row", Static).update(sep.join(parts))
