@@ -194,14 +194,14 @@ fn summary_text(users: &[String], task_text: &str) -> String {
 }
 
 pub fn compact_sequence(
-    messages: &[(String, String)],
+    messages: &[(&str, &str)],
     task_text: &str,
     tail_messages: usize,
 ) -> Vec<CompactStep> {
     let mut system = Vec::new();
     let mut rest = Vec::new();
     for (index, (role, _)) in messages.iter().enumerate() {
-        if role == "system" {
+        if *role == "system" {
             system.push(index);
         } else {
             rest.push(index);
@@ -255,11 +255,15 @@ mod tests {
 
     #[test]
     fn zero_call_keeps_head_users_and_tail() {
-        let mut messages = Vec::new();
+        let mut owned = Vec::new();
         for index in 0..8 {
-            messages.push(("user".to_string(), format!("constraint {index}")));
-            messages.push(("assistant".to_string(), "ok".to_string()));
+            owned.push(("user".to_string(), format!("constraint {index}")));
+            owned.push(("assistant".to_string(), "ok".to_string()));
         }
+        let messages: Vec<(&str, &str)> = owned
+            .iter()
+            .map(|(role, content)| (role.as_str(), content.as_str()))
+            .collect();
         let sequence = compact_sequence(&messages, "goal: ship the fix", 6);
         let summary = sequence.iter().find_map(|step| match step {
             CompactStep::Summary(text) => Some(text),
