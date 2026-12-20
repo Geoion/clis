@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.4 (2026-12-21)
+
+- Homebrew installs build `clis_native` for this Mac. `clis doctor` reports the native module as loaded. `CLIS_NATIVE=0` still keeps the Python path.
+- Repeated `grep` and `list_files` calls in one process reuse the last native walk until a directory modification time changes.
+- Context estimates use the running model's tokenizer when that tokenizer can be read. The character estimate remains the fallback.
+
 ## 0.2.3 (2026-12-21)
 
 - Strata chat uses the id the server reports. Launch keeps the family and the short model size, and the saved context window is the one Strata starts with.
