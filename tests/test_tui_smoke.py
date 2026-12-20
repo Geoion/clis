@@ -109,7 +109,7 @@ def test_slash_options_cover_ports_context_and_restart():
     from clis.tui.commands import OTHER_NAME, SlashContext
 
     ports = search_slash("/port ")
-    assert [item.name for item in ports.rows[:3]] == ["11434", "8080", "8000"]
+    assert [item.name for item in ports.rows[:4]] == ["11434", "8080", "8000", "9931"]
     assert ports.rows[-1].name == OTHER_NAME
     assert ports.rows[-1].label == "other"
     current = search_slash("/port ", SlashContext(port="9000"))
