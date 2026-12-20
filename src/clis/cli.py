@@ -8,7 +8,7 @@ Product path:
 
 Admin subcommands: init, doctor, config, runtime, skill, memory, version.
 ``clis run`` is a migration stub only (exit 2).
-Turns always use the local Ollama, Strata, or Unsloth tool loop.
+Turns always use the local Ollama, Strata, Unsloth, or llama.cpp tool loop.
 """
 
 import sys
