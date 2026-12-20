@@ -857,3 +857,67 @@ def test_task_memory_matches_native_tool_stop(tmp_path: Path):
     assert '"type": "done"' not in text
     assert "do not call a tool" in text
     assert "╭" not in text
+
+
+def test_estimate_messages_falls_back_to_characters():
+    from clis.agent.context_pack import estimate_messages
+    from clis.config.runtime_tokenizer import reset_runtime_tokenizer
+
+    reset_runtime_tokenizer()
+    messages = [
+        ChatMessage(role="user", content="abcd" * 4),
+        ChatMessage(role="assistant", content="", reasoning="abcdefgh"),
+    ]
+    # Empty content still counts as one token, matching the old character floor.
+    assert estimate_messages(messages) == 4 + 1 + 2
+
+
+def test_runtime_tokenizer_counts_with_loaded_file(tmp_path: Path):
+    from clis.agent.context_pack import estimate_messages
+    from clis.config.models import LLMConfig
+    from clis.config.runtime_tokenizer import bind_runtime, reset_runtime_tokenizer, runtime_count
+    from clis.native import load_tokenizer, native_available
+
+    if not native_available():
+        pytest.skip("native module required for tokenizer load")
+    tokenizer = tmp_path / "tokenizer.json"
+    tokenizer.write_text(
+        """
+{
+  "version": "1.0",
+  "truncation": null,
+  "padding": null,
+  "added_tokens": [],
+  "normalizer": null,
+  "pre_tokenizer": {"type": "Whitespace"},
+  "post_processor": null,
+  "decoder": null,
+  "model": {
+    "type": "WordLevel",
+    "vocab": {"[UNK]": 0, "hello": 1, "world": 2, "你好": 3},
+    "unk_token": "[UNK]"
+  }
+}
+""".strip()
+        + "\n",
+        encoding="utf-8",
+    )
+    reset_runtime_tokenizer()
+    assert load_tokenizer(str(tokenizer))
+    from clis.config import runtime_tokenizer as rt
+
+    rt._bound = True
+    assert runtime_count("hello world") == 2
+    assert runtime_count("你好") == 1
+    messages = [ChatMessage(role="user", content="hello world 你好")]
+    assert estimate_messages(messages) == 3
+    reset_runtime_tokenizer()
+
+    config = LLMConfig()
+    config.provider = "strata"
+    config.api.base_url = "http://127.0.0.1:9/v1"
+    bind_runtime(config)
+    fallback = [ChatMessage(role="user", content="abcd" * 4)]
+    assert estimate_messages(fallback) == 4
+    reset_runtime_tokenizer()
+
