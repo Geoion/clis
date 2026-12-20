@@ -132,8 +132,11 @@ class MessageList(VerticalScroll):
         if role == "tool":
             info = meta or {}
             args: Dict[str, Any] = {}
+            stored_args = info.get("arguments")
+            if isinstance(stored_args, dict):
+                args.update(stored_args)
             path = info.get("path")
-            if path:
+            if path and "path" not in args:
                 args["path"] = path
             card = ToolCard(
                 str(info.get("tool") or "tool"),
