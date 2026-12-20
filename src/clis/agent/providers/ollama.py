@@ -7,6 +7,7 @@ from typing import Any, Callable, Dict, Generator, List, Optional, Union
 
 import requests
 
+from clis.agent.interrupt import iter_cancellable_lines
 from clis.agent.providers.base import LLMProvider
 from clis.agent.providers.chat_types import ChatMessage, ChatResult
 from clis.agent.providers.payloads import (
@@ -209,9 +210,7 @@ class OllamaProvider(LLMProvider):
             ) as response:
                 response.raise_for_status()
                 response.encoding = "utf-8"
-                for line in response.iter_lines():
-                    if stop and stop():
-                        break
+                for line in iter_cancellable_lines(response, stop):
                     if not line:
                         continue
                     try:
