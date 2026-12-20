@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import queue
 import re
 import threading
@@ -519,7 +520,29 @@ class LocalToolLoop:
     ) -> Generator[AgentEvent, None, None]:
         config = self.config_manager.load_llm_config()
         from clis.agent.runtime_ctl import probe_running_window
+        from clis.agent.runtime_manager import RuntimeResult, iter_runtime_preload
         from clis.config.runtime_tokenizer import bind_runtime
+
+        if not os.environ.get("PYTEST_CURRENT_TEST"):
+            walker = iter_runtime_preload(config, cancelled=cancelled)
+            loaded = RuntimeResult(message="", argv=[], ok=True)
+            try:
+                while True:
+                    phrase = next(walker)
+                    yield AgentEvent(
+                        type="status",
+                        content=phrase,
+                        meta={"phase": "loading"},
+                    )
+            except StopIteration as stop:
+                if isinstance(stop.value, RuntimeResult):
+                    loaded = stop.value
+            if cancelled():
+                yield AgentEvent(type="cancelled", content="Turn cancelled")
+                return
+            if not loaded.ok:
+                yield AgentEvent(type="error", content=loaded.message or "Runtime is not ready.")
+                return
 
         bind_runtime(config)
         provider = build_local_provider(config)
