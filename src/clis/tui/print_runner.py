@@ -74,6 +74,9 @@ def run_print(
                 continue
             if not verbose:
                 continue
+            if event.type in ("status", "notice") and event.content:
+                click.echo(event.content, err=True)
+                continue
             if event.type == "stats" and event.content:
                 click.echo(f"\n[stats] {event.content}", err=True)
             elif (
