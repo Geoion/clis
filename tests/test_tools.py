@@ -571,6 +571,36 @@ class TestListFilesTool:
         if walk._case_insensitive(str(tmp_path)):
             assert walk._canonical_names(tmp_path, ["KEEP.py"]) == ["keep.py"]
 
+    def test_native_walk_cache_reuses_and_invalidates(self, tmp_path):
+        from clis.native import clear_walk_cache, native_available, walk_cache_hits
+        from clis.tools.builtin import ListFilesTool
+        from clis.tools.filesystem.grep import GrepTool
+
+        if not native_available():
+            pytest.skip("native module required for the walk cache")
+        clear_walk_cache()
+        (tmp_path / "keep.py").write_text("needle\n", encoding="utf-8")
+        listed = ListFilesTool().execute(path=str(tmp_path), pattern="*.py", recursive=True)
+        assert listed.success
+        assert "keep.py" in listed.output
+        assert walk_cache_hits() == 0
+
+        again = ListFilesTool().execute(path=str(tmp_path), pattern="*", recursive=True)
+        assert again.success
+        assert "keep.py" in again.output
+        assert walk_cache_hits() >= 1
+
+        found = GrepTool().execute(pattern="needle", path=str(tmp_path), file_pattern="*.py")
+        assert found.success
+        assert "keep.py" in found.output
+        assert walk_cache_hits() >= 2
+
+        (tmp_path / "added.py").write_text("needle\n", encoding="utf-8")
+        refreshed = ListFilesTool().execute(path=str(tmp_path), pattern="*.py", recursive=True)
+        assert refreshed.success
+        assert "added.py" in refreshed.output
+        clear_walk_cache()
+
 
 class TestSearchReplaceTool:
     """Tests for search_replace tool."""
