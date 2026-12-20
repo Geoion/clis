@@ -415,6 +415,9 @@ class LocalToolLoop:
         sessions_dir,
     ) -> Generator[AgentEvent, None, None]:
         config = self.config_manager.load_llm_config()
+        from clis.config.runtime_tokenizer import bind_runtime
+
+        bind_runtime(config)
         provider = build_local_provider(config)
         desired = resolve_desired_window(config)
         probed = None
