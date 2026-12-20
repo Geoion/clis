@@ -696,6 +696,7 @@ def test_select_tools_stays_small():
         "write_file",
         "list_files",
         "execute_command",
+        "todo_write",
         "git_status",
         "git_diff",
         "git_log",
@@ -714,6 +715,7 @@ def test_select_tools_stays_small():
         "write_file",
         "list_files",
         "execute_command",
+        "todo_write",
     ]
     for query in ("show git status and the branch", "fix the bug in foo.py", "grep the repo"):
         chosen = select_tools(tools, query)
