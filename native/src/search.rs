@@ -4,15 +4,16 @@
 //! engine cannot compile are reported so Python can scan them instead.
 
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 
-use globset::GlobBuilder;
 use grep_regex::RegexMatcherBuilder;
 use grep_searcher::sinks::UTF8;
 use grep_searcher::SearcherBuilder;
-use ignore::WalkBuilder;
 
 use crate::context::split_lines;
+use crate::walk::{candidate_files, display_path_from, GlobFilter};
 
 #[derive(Clone, Debug)]
 pub struct Hit {
@@ -29,109 +30,6 @@ pub struct SearchOutput {
     pub error: Option<String>,
     pub files_searched: usize,
     pub hits: Vec<Hit>,
-}
-
-struct GlobFilter {
-    matchers: Vec<(bool, globset::GlobMatcher)>,
-}
-
-impl GlobFilter {
-    fn from_pattern(pattern: &str) -> Result<Self, String> {
-        let patterns = expand_file_pattern(pattern);
-        if patterns.is_empty() {
-            return Ok(Self {
-                matchers: Vec::new(),
-            });
-        }
-        let mut matchers = Vec::new();
-        for pattern in patterns {
-            if pattern == "*" {
-                return Ok(Self {
-                    matchers: Vec::new(),
-                });
-            }
-            let has_slash = pattern.contains('/');
-            let expression = if has_slash {
-                format!("**/{pattern}")
-            } else {
-                pattern
-            };
-            let glob = GlobBuilder::new(&expression)
-                .literal_separator(true)
-                .build()
-                .map_err(|err| err.to_string())?;
-            matchers.push((has_slash, glob.compile_matcher()));
-        }
-        Ok(Self { matchers })
-    }
-
-    fn matches(&self, path: &Path) -> bool {
-        if self.matchers.is_empty() {
-            return true;
-        }
-        let name = path.file_name().unwrap_or_default();
-        self.matchers.iter().any(|(has_slash, matcher)| {
-            if *has_slash {
-                matcher.is_match(path)
-            } else {
-                matcher.is_match(name)
-            }
-        })
-    }
-}
-
-fn expand_file_pattern(pattern: &str) -> Vec<String> {
-    let pattern = pattern.trim();
-    if pattern.is_empty() || pattern == "*" {
-        return Vec::new();
-    }
-    if let Some(expanded) = expand_braces(pattern) {
-        return expanded;
-    }
-    if pattern.contains(',') {
-        return pattern
-            .split(',')
-            .map(str::trim)
-            .filter(|part| !part.is_empty())
-            .map(str::to_string)
-            .collect();
-    }
-    vec![pattern.to_string()]
-}
-
-/// One ``*.{py,js}`` group, matching the Python ``re.match`` used by GrepTool.
-fn expand_braces(pattern: &str) -> Option<Vec<String>> {
-    let expression = regex::Regex::new(r"^(.*)\{([^}]+)\}(.*)$").ok()?;
-    let captures = expression.captures(pattern)?;
-    let prefix = captures.get(1)?.as_str();
-    let body = captures.get(2)?.as_str();
-    let suffix = captures.get(3)?.as_str();
-    if body.is_empty() {
-        return None;
-    }
-    Some(
-        body.split(',')
-            .map(|part| format!("{prefix}{part}{suffix}"))
-            .collect(),
-    )
-}
-
-fn has_hidden_component(path: &Path) -> bool {
-    path.components().any(|component| match component {
-        Component::Normal(name) => name.to_string_lossy().starts_with('.'),
-        _ => false,
-    })
-}
-
-fn display_path(path: &Path) -> String {
-    match std::env::current_dir() {
-        Ok(cwd) => path
-            .strip_prefix(&cwd)
-            .unwrap_or(path)
-            .display()
-            .to_string(),
-        Err(_) => path.display().to_string(),
-    }
 }
 
 fn attach_context(path: &Path, hits: &mut [Hit], context_lines: usize) {
@@ -172,15 +70,16 @@ fn attach_context(path: &Path, hits: &mut [Hit], context_lines: usize) {
 }
 
 fn search_file(
+    searcher: &mut grep_searcher::Searcher,
     matcher: &grep_regex::RegexMatcher,
     path: &Path,
     limit: usize,
     context_lines: usize,
+    cwd: Option<&Path>,
 ) -> Vec<Hit> {
     if limit == 0 {
         return Vec::new();
     }
-    let mut searcher = SearcherBuilder::new().line_number(true).build();
     let mut found: Vec<(u64, String)> = Vec::new();
     let outcome = searcher.search_path(
         matcher,
@@ -196,10 +95,11 @@ fn search_file(
     if outcome.is_err() {
         return Vec::new();
     }
+    let file = display_path_from(cwd, path);
     let mut hits: Vec<Hit> = found
         .into_iter()
         .map(|(line, content)| Hit {
-            file: display_path(path),
+            file: file.clone(),
             line,
             content,
             context_before: Vec::new(),
@@ -210,40 +110,99 @@ fn search_file(
     hits
 }
 
-fn candidate_files(root: &Path, globs: &GlobFilter) -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    if root.is_file() {
-        if !has_hidden_component(root) && globs.matches(root) {
-            files.push(root.to_path_buf());
-        }
-        return files;
+fn worker_count(files: usize) -> usize {
+    let cpus = std::thread::available_parallelism()
+        .map(|count| count.get())
+        .unwrap_or(1);
+    cpus.min(8).min(files.max(1))
+}
+
+fn search_sorted(
+    matcher: &grep_regex::RegexMatcher,
+    files: &[PathBuf],
+    max_results: usize,
+    context_lines: usize,
+    cwd: Option<&Path>,
+) -> (usize, Vec<Hit>) {
+    if files.is_empty() || max_results == 0 {
+        return (0, Vec::new());
     }
-    let walker = WalkBuilder::new(root)
-        .hidden(true)
-        .git_ignore(true)
-        .git_global(true)
-        .git_exclude(true)
-        .ignore(true)
-        .parents(true)
-        .build();
-    for entry in walker {
-        let Ok(entry) = entry else {
-            continue;
-        };
-        let is_file = entry
-            .file_type()
-            .map(|kind| kind.is_file())
-            .unwrap_or(false);
-        if !is_file {
-            continue;
+    let workers = worker_count(files.len());
+    if workers <= 1 || files.len() < 8 {
+        let mut searcher = SearcherBuilder::new().line_number(true).build();
+        let mut hits = Vec::new();
+        let mut files_searched = 0usize;
+        for file in files {
+            if hits.len() >= max_results {
+                break;
+            }
+            files_searched += 1;
+            let room = max_results.saturating_sub(hits.len());
+            hits.extend(search_file(
+                &mut searcher,
+                matcher,
+                file,
+                room,
+                context_lines,
+                cwd,
+            ));
         }
-        let path = entry.path();
-        if has_hidden_component(path) || !globs.matches(path) {
-            continue;
-        }
-        files.push(path.to_path_buf());
+        return (files_searched, hits);
     }
-    files
+
+    // Search ordered batches in parallel, then keep path order. A later batch
+    // starts only while the result cap still has room, so a common pattern
+    // does not scan the rest of the tree.
+    let batch = workers.saturating_mul(8).max(8);
+    let mut hits = Vec::new();
+    let mut files_searched = 0usize;
+    for chunk in files.chunks(batch) {
+        if hits.len() >= max_results {
+            break;
+        }
+        let next = AtomicUsize::new(0);
+        let searched = AtomicUsize::new(0);
+        let found: Mutex<Vec<(usize, Vec<Hit>)>> = Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            let next = &next;
+            let searched = &searched;
+            let found = &found;
+            for _ in 0..workers.min(chunk.len()) {
+                scope.spawn(move || {
+                    let mut searcher = SearcherBuilder::new().line_number(true).build();
+                    loop {
+                        let index = next.fetch_add(1, Ordering::Relaxed);
+                        if index >= chunk.len() {
+                            break;
+                        }
+                        searched.fetch_add(1, Ordering::Relaxed);
+                        let file_hits = search_file(
+                            &mut searcher,
+                            matcher,
+                            &chunk[index],
+                            max_results,
+                            context_lines,
+                            cwd,
+                        );
+                        if !file_hits.is_empty() {
+                            found.lock().expect("search hits").push((index, file_hits));
+                        }
+                    }
+                });
+            }
+        });
+        files_searched += searched.load(Ordering::Relaxed);
+        let mut batch_hits = found.into_inner().expect("search hits");
+        batch_hits.sort_by_key(|(index, _)| *index);
+        for (_, file_hits) in batch_hits {
+            let room = max_results.saturating_sub(hits.len());
+            if room == 0 {
+                break;
+            }
+            hits.extend(file_hits.into_iter().take(room));
+        }
+    }
+    (files_searched, hits)
 }
 
 pub fn grep_search(
@@ -302,17 +261,15 @@ pub fn grep_search(
             hits: Vec::new(),
         };
     }
-    let files = candidate_files(&root, &globs);
-    let mut hits = Vec::new();
-    let mut files_searched = 0usize;
-    for file in files {
-        if hits.len() >= max_results {
-            break;
-        }
-        files_searched += 1;
-        let room = max_results.saturating_sub(hits.len());
-        hits.extend(search_file(&matcher, &file, room, context_lines));
-    }
+    let files = candidate_files(&root, &globs, true);
+    let cwd = std::env::current_dir().ok();
+    let (files_searched, hits) = search_sorted(
+        &matcher,
+        &files,
+        max_results,
+        context_lines,
+        cwd.as_deref(),
+    );
     SearchOutput {
         fallback: false,
         error: None,
