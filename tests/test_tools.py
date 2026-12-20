@@ -92,7 +92,7 @@ class TestEditFileTool:
             )
             
             assert not result.success
-            assert "must be unique" in result.error
+            assert "more than once" in result.error or "must be unique" in result.error
         
         finally:
             os.unlink(temp_path)
