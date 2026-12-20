@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.3 (2026-12-21)
+
+- Strata chat uses the id the server reports. Launch keeps the family and the short model size, and the saved context window is the one Strata starts with.
+- Native packing accepts the dict messages CLIS already sends.
+- `list_files` and `grep` skip hidden paths, gitignore rules, symlinks, and dependency directories. Long listings are capped. The Python fallback follows the same rules when the native module is absent.
+
 ## 0.2.2 (2026-12-20)
 
 - Typing `/` replaces the composer with a selector. Filter, arrows, Enter, and Esc stay in the selector. Command results stay there too, and the transcript only shows the conversation.
