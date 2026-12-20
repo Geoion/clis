@@ -4,7 +4,7 @@ Local coding agent for Ollama, Strata, and Unsloth.
 
 [![Python Version](https://img.shields.io/badge/python-3.8%2B-blue)](https://www.python.org/downloads/)
 [![License](https://img.shields.io/badge/license-Apache%202.0-green)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.2.3-orange)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.2.4-orange)](CHANGELOG.md)
 
 CLIS runs against a local LLM on this machine: Ollama, Strata, or Unsloth.
 
@@ -21,7 +21,7 @@ brew install geoion/tap/clis
 clis update
 ```
 
-The formula is [`clis`](https://github.com/Geoion/homebrew-tap) in the `geoion/tap` tap. `clis update` taps that repo, runs `brew update`, then `brew upgrade geoion/tap/clis`. If the formula is missing, it runs `brew install geoion/tap/clis`. Set `CLIS_BREW_FORMULA` when the token is different.
+The formula is [`clis`](https://github.com/Geoion/homebrew-tap) in the `geoion/tap` tap. The install builds the `clis_native` extension for this Mac. `clis update` taps that repo, runs `brew update`, then `brew upgrade geoion/tap/clis`. If the formula is missing, it runs `brew install geoion/tap/clis`. Set `CLIS_BREW_FORMULA` when the token is different.
 
 A git checkout uses the debug installer. It creates `.venv`, runs `pip install -e ".[dev]"`, then builds the native extension. Rust (`cargo`) is required for that build. Without `cargo`, the script exits after the editable install.
 
@@ -175,7 +175,7 @@ model:
     desired_window: 262144
 ```
 
-Long sessions compact older history: tool output is shortened first, and older turns can be summarized when that is still over the window. `grep` and that packing use the `clis_native` extension when it is installed. `CLIS_NATIVE=0` keeps the Python path. `clis doctor` prints which one is active.
+Long sessions compact older history: tool output is shortened first, and older turns can be summarized when that is still over the window. Context estimates use the running model's tokenizer when that tokenizer can be read, and the character estimate otherwise. `grep`, `list_files`, and that packing use the `clis_native` extension when it is installed. Repeated listings in one process reuse the last walk until a directory changes. `CLIS_NATIVE=0` keeps the Python path. `clis doctor` prints which one is active.
 
 `clis --debug` or `CLIS_TIMING=1` prints startup time and per-turn pack, model, and tool time.
 
