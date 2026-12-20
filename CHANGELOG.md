@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.6 (2026-12-21)
+
+- Opening the TUI or running `clis -p` starts the configured runtime immediately and shows load progress. Ollama also loads the configured model before the first message.
+- The TUI status bar and prompt tags keep the model, path, and current state. Version and session id stay on `/version` and `/session`.
+
 ## 0.2.5 (2026-12-21)
 
 - llama.cpp is a local provider on port 9931. `clis runtime` can install, upgrade, start, and stop Ollama, Strata, llama.cpp, and Unsloth, and it lists, pulls, and removes models with each runtime's own commands.
