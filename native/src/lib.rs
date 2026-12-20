@@ -1,4 +1,4 @@
-//! PyO3 entry points for CLIS search and context packing.
+//! PyO3 entry points for CLIS search, listing, and context packing.
 
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
@@ -7,8 +7,31 @@ use context::{CompactStep, MicroMessage};
 
 mod context;
 mod search;
+mod walk;
 
-#[derive(FromPyObject)]
+/// Read one field from a dict or from an object attribute.
+///
+/// Python packing passes dicts. PyO3's derived extractor only reads attributes,
+/// which is why a dict used to fail with ``'dict' object has no attribute 'role'``.
+fn field<'py>(ob: &Bound<'py, PyAny>, key: &str) -> PyResult<Bound<'py, PyAny>> {
+    if let Ok(dict) = ob.downcast::<PyDict>() {
+        return dict.get_item(key)?.ok_or_else(|| {
+            pyo3::exceptions::PyKeyError::new_err(format!("missing field {key}"))
+        });
+    }
+    ob.getattr(key)
+}
+
+fn optional_field<'py>(ob: &Bound<'py, PyAny>, key: &str) -> PyResult<Option<Bound<'py, PyAny>>> {
+    if let Ok(dict) = ob.downcast::<PyDict>() {
+        return dict.get_item(key);
+    }
+    match ob.getattr(key) {
+        Ok(value) => Ok(Some(value)),
+        Err(_) => Ok(None),
+    }
+}
+
 struct MicroIn {
     role: String,
     content: String,
@@ -18,10 +41,47 @@ struct MicroIn {
     success: Option<bool>,
 }
 
-#[derive(FromPyObject)]
+impl<'py> FromPyObject<'py> for MicroIn {
+    fn extract_bound(ob: &Bound<'py, PyAny>) -> PyResult<Self> {
+        let success = match optional_field(ob, "success")? {
+            Some(value) if !value.is_none() => Some(value.extract::<bool>()?),
+            _ => None,
+        };
+        let name = match optional_field(ob, "name")? {
+            Some(value) if !value.is_none() => value.extract::<String>()?,
+            _ => String::new(),
+        };
+        let path = match optional_field(ob, "path")? {
+            Some(value) if !value.is_none() => value.extract::<String>()?,
+            _ => String::new(),
+        };
+        let stub = match optional_field(ob, "stub")? {
+            Some(value) if !value.is_none() => value.extract::<bool>()?,
+            _ => false,
+        };
+        Ok(Self {
+            role: field(ob, "role")?.extract()?,
+            content: field(ob, "content")?.extract()?,
+            name,
+            stub,
+            path,
+            success,
+        })
+    }
+}
+
 struct RoleContent {
     role: String,
     content: String,
+}
+
+impl<'py> FromPyObject<'py> for RoleContent {
+    fn extract_bound(ob: &Bound<'py, PyAny>) -> PyResult<Self> {
+        Ok(Self {
+            role: field(ob, "role")?.extract()?,
+            content: field(ob, "content")?.extract()?,
+        })
+    }
 }
 
 fn micro_from(messages: Vec<MicroIn>) -> Vec<MicroMessage> {
@@ -129,6 +189,24 @@ fn grep_search<'py>(
 }
 
 #[pyfunction]
+#[pyo3(signature = (path, pattern="*", recursive=false, max_files=400))]
+fn list_files<'py>(
+    py: Python<'py>,
+    path: &str,
+    pattern: &str,
+    recursive: bool,
+    max_files: usize,
+) -> PyResult<Bound<'py, PyDict>> {
+    let listed = walk::list_files(path, pattern, recursive, max_files);
+    let dict = PyDict::new(py);
+    dict.set_item("error", listed.error)?;
+    dict.set_item("files", listed.files)?;
+    dict.set_item("total", listed.total)?;
+    dict.set_item("truncated", listed.truncated)?;
+    Ok(dict)
+}
+
+#[pyfunction]
 fn plan_microcompact<'py>(
     py: Python<'py>,
     messages: Vec<MicroIn>,
@@ -152,9 +230,9 @@ fn zero_call_compact<'py>(
     task_text: &str,
     tail_messages: usize,
 ) -> PyResult<Bound<'py, PyList>> {
-    let pairs: Vec<(String, String)> = messages
-        .into_iter()
-        .map(|message| (message.role, message.content))
+    let pairs: Vec<(&str, &str)> = messages
+        .iter()
+        .map(|message| (message.role.as_str(), message.content.as_str()))
         .collect();
     let sequence = context::compact_sequence(&pairs, task_text, tail_messages);
     sequence_to_py(py, &sequence)
@@ -172,9 +250,9 @@ fn local_stage<'py>(
 ) -> PyResult<Bound<'py, PyDict>> {
     let stored = micro_from(messages);
     let actions = context::plan_microcompact(&stored, quality_chars, keep_recent, tool_stub_chars);
-    let pairs: Vec<(String, String)> = stored
+    let pairs: Vec<(&str, &str)> = stored
         .iter()
-        .map(|message| (message.role.clone(), message.content.clone()))
+        .map(|message| (message.role.as_str(), message.content.as_str()))
         .collect();
     let sequence = context::compact_sequence(&pairs, task_text, tail_messages);
     let dict = PyDict::new(py);
@@ -187,6 +265,7 @@ fn local_stage<'py>(
 fn clis_native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(head_tail, module)?)?;
     module.add_function(wrap_pyfunction!(grep_search, module)?)?;
+    module.add_function(wrap_pyfunction!(list_files, module)?)?;
     module.add_function(wrap_pyfunction!(plan_microcompact, module)?)?;
     module.add_function(wrap_pyfunction!(zero_call_compact, module)?)?;
     module.add_function(wrap_pyfunction!(local_stage, module)?)?;
