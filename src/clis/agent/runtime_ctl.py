@@ -1,8 +1,8 @@
 """Change local runtime settings from CLIS using each runtime's own CLI.
 
 Request-level fields are written and applied on the next chat call.
-Launch-level fields for Strata and Unsloth are written immediately, and the
-process is restarted only when the caller passes ``restart=True``.
+Launch-level fields for Strata, Unsloth, and llama.cpp are written immediately,
+and the process is restarted only when the caller passes ``restart=True``.
 """
 
 from __future__ import annotations
@@ -20,6 +20,8 @@ from clis.config.context_size import format_context_size, parse_context_size
 from clis.config.models import LLMConfig
 from clis.config.profiles import (
     DEFAULT_BASE_URLS,
+    DEFAULT_PORTS,
+    LOCAL_PROVIDERS,
     QWEN4_WINDOW_CEILING,
     apply_local_profile,
     is_local_provider,
@@ -216,6 +218,42 @@ def unsloth_argv(config: LLMConfig) -> List[str]:
     return argv
 
 
+def runtime_binary(provider: str) -> str:
+    """Command that must be on PATH for this runtime."""
+    if provider == "llamacpp":
+        return "llama-server"
+    return provider
+
+
+def runtime_port(config: LLMConfig) -> int:
+    """Configured port, or the runtime default."""
+    if config.runtime.port:
+        return int(config.runtime.port)
+    return int(DEFAULT_PORTS.get(config.provider, 8080))
+
+
+def llamacpp_argv(config: LLMConfig) -> List[str]:
+    """``llama-server`` with the saved model, port, and context."""
+    from pathlib import Path
+
+    model = config.runtime.model or config.model.name
+    if not model:
+        raise ValueError("llama.cpp needs a GGUF path or Hugging Face repo")
+    argv = ["llama-server"]
+    path = Path(model).expanduser()
+    if model.endswith(".gguf") or path.exists():
+        argv.extend(["--model", str(path) if path.exists() else model])
+    else:
+        argv.extend(["--hf-repo", model])
+    argv.extend(["--port", str(runtime_port(config))])
+    argv.extend(["--ctx-size", str(desired_context_token(config))])
+    argv.extend(["--jinja", "-ngl", "99"])
+    effort = config.model.reasoning_effort or "high"
+    argv.extend(["--reasoning", "off" if effort == "none" else "on"])
+    argv.extend(config.runtime.extra)
+    return argv
+
+
 def launch_argv(config: LLMConfig, *, plan: bool = False, restart: bool = False) -> List[str]:
     if config.provider == "strata":
         return strata_argv(config, plan=plan, restart=restart)
@@ -223,6 +261,8 @@ def launch_argv(config: LLMConfig, *, plan: bool = False, restart: bool = False)
         if plan:
             return unsloth_argv(config)
         return unsloth_argv(config)
+    if config.provider == "llamacpp":
+        return llamacpp_argv(config)
     if config.provider == "ollama":
         return [
             "ollama",
@@ -287,18 +327,19 @@ def apply_launch(config: LLMConfig, restart: bool) -> RuntimeResult:
             ok=proc.returncode == 0,
         )
 
-    if config.provider == "unsloth":
-        argv = unsloth_argv(config)
+    if config.provider in ("unsloth", "llamacpp"):
+        argv = unsloth_argv(config) if config.provider == "unsloth" else llamacpp_argv(config)
         shown = " ".join(argv)
+        label = "Unsloth Studio" if config.provider == "unsloth" else "llama-server"
         if not restart:
             return RuntimeResult(
-                message="Saved. Restart was not requested, so Unsloth Studio is unchanged.\n" + shown,
+                message=f"Saved. Restart was not requested, so {label} is unchanged.\n" + shown,
                 argv=argv,
                 restarted=False,
                 ok=True,
             )
         try:
-            subprocess.Popen(  # noqa: S603
+            proc = subprocess.Popen(  # noqa: S603
                 argv,
                 start_new_session=True,
                 stdout=subprocess.DEVNULL,
@@ -306,11 +347,14 @@ def apply_launch(config: LLMConfig, restart: bool) -> RuntimeResult:
             )
         except OSError as exc:
             return RuntimeResult(
-                message=f"Failed to start Unsloth: {exc}\n{shown}",
+                message=f"Failed to start {label}: {exc}\n{shown}",
                 argv=argv,
                 restarted=False,
                 ok=False,
             )
+        from clis.agent.runtime_manager import record_started_process
+
+        record_started_process(config.provider, proc.pid, argv)
         return RuntimeResult(
             message=f"Started in the background:\n{shown}",
             argv=argv,
@@ -401,10 +445,38 @@ def _probe_server(provider: str, base_url: str) -> tuple:
     """Return (running, model names). A refused key still counts as running."""
     if provider == "ollama":
         url = base_url.rstrip("/") + "/api/tags"
-    elif provider == "strata":
+    elif provider in ("strata", "llamacpp"):
         url = server_origin(base_url) + "/health"
     else:
         url = base_url.rstrip("/") + "/models"
+    try:
+        response = requests.get(url, timeout=PROBE_TIMEOUT_SECONDS)
+    except requests.RequestException:
+        if provider == "llamacpp":
+            return _probe_openai_models(base_url)
+        return False, []
+    if response.status_code == 401:
+        return True, []
+    if response.status_code != 200:
+        if provider == "llamacpp":
+            return _probe_openai_models(base_url)
+        return False, []
+    try:
+        payload = response.json()
+    except ValueError:
+        names = []
+        if provider == "llamacpp":
+            _running, names = _probe_openai_models(base_url)
+        return True, names
+    names = model_names_from_payload(payload)
+    if provider == "llamacpp" and not names:
+        _running, names = _probe_openai_models(base_url)
+    return True, names
+
+
+def _probe_openai_models(base_url: str) -> tuple:
+    """Read ``/v1/models`` when llama.cpp health has no model list."""
+    url = base_url.rstrip("/") + "/models"
     try:
         response = requests.get(url, timeout=PROBE_TIMEOUT_SECONDS)
     except requests.RequestException:
@@ -423,8 +495,8 @@ def _probe_server(provider: str, base_url: str) -> tuple:
 def detect_local_runtimes() -> List[RuntimePresence]:
     """Look for each runtime command and its default server. Does not launch anything."""
     found: List[RuntimePresence] = []
-    for provider in ("ollama", "strata", "unsloth"):
-        installed = shutil.which(provider) is not None
+    for provider in LOCAL_PROVIDERS:
+        installed = shutil.which(runtime_binary(provider)) is not None
         seen = RuntimePresence(
             provider=provider,
             installed=installed,
@@ -467,7 +539,7 @@ def format_runtime_scan(presences: List[RuntimePresence]) -> str:
             models = f"models: {shown}"
         else:
             models = "no model reported"
-        lines.append(f"  {index}. {item.provider:<8} {command}; {server}; {models}")
+        lines.append(f"  {index}. {item.provider:<9} {command}; {server}; {models}")
     return "\n".join(lines)
 
 
@@ -529,7 +601,11 @@ def handle_runtime_command(
                 argv=launch_argv(config) if is_local_provider(config.provider) else [],
             )
         if not is_local_provider(value):
-            return RuntimeResult(message=f"Unknown runtime {value}. Use ollama, strata, or unsloth.", argv=[], ok=False)
+            return RuntimeResult(
+                message="Unknown runtime {0}. Use ollama, strata, unsloth, or llamacpp.".format(value),
+                argv=[],
+                ok=False,
+            )
         apply_local_profile(config, value)
         if value == "strata":
             align_strata_launch(config)
@@ -545,7 +621,10 @@ def handle_runtime_command(
 
     if not is_local_provider(config.provider):
         return RuntimeResult(
-            message=f"Provider is {config.provider}. Switch with /runtime ollama|strata|unsloth first.",
+            message=(
+                f"Provider is {config.provider}. "
+                "Switch with /runtime ollama|strata|unsloth|llamacpp first."
+            ),
             argv=[],
             ok=False,
         )
@@ -553,11 +632,11 @@ def handle_runtime_command(
     if name == "model":
         if not value:
             lines = [f"Model: {config.runtime.model or config.model.name}", f"Provider: {config.provider}"]
-            if config.provider == "ollama":
-                names = ollama_model_names(config.api.base_url)
-                if names:
-                    lines.append("ollama list:")
-                    lines.extend(f"  {item}" for item in names)
+            from clis.agent.runtime_manager import format_models, list_models
+
+            records = list_models(config)
+            if records:
+                lines.append(format_models(records))
             return RuntimeResult(message="\n".join(lines), argv=launch_argv(config))
         config.model.name = value
         config.runtime.model = value
@@ -613,7 +692,7 @@ def handle_runtime_command(
         config.runtime.port = port
         if config.provider == "strata":
             config.api.base_url = f"http://127.0.0.1:{port}/v1"
-        elif config.provider == "unsloth":
+        elif config.provider in ("unsloth", "llamacpp"):
             config.api.base_url = f"http://127.0.0.1:{port}/v1"
         elif config.provider == "ollama":
             config.api.base_url = f"http://127.0.0.1:{port}"
