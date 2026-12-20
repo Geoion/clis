@@ -114,23 +114,21 @@ class SearchFilesTool(Tool):
         matches = []
         pattern_re = re.compile(pattern, 0 if case_sensitive else re.IGNORECASE)
         
+        from clis.tools.filesystem.grep import _read_text
+        from clis.tools.filesystem.walk import iter_files
+
         path_obj = Path(path)
-        files = path_obj.rglob(file_pattern if file_pattern else "*")
-        
+        files = [path_obj] if path_obj.is_file() else iter_files(path_obj, file_pattern or "*", True)
+
         for file_path in files:
-            if not file_path.is_file():
+            text = _read_text(file_path)
+            if text is None:
                 continue
-            
-            try:
-                with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
-                    for line_no, line in enumerate(f, 1):
-                        if pattern_re.search(line):
-                            matches.append(f"{file_path}:{line_no}:{line.rstrip()}")
-                            if len(matches) >= max_results:
-                                break
-            except Exception:
-                continue
-            
+            for line_no, line in enumerate(text.splitlines(), 1):
+                if pattern_re.search(line):
+                    matches.append(f"{file_path}:{line_no}:{line.rstrip()}")
+                    if len(matches) >= max_results:
+                        break
             if len(matches) >= max_results:
                 break
         
