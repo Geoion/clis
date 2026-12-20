@@ -4,14 +4,60 @@ Built-in tools for CLIS.
 
 import os
 import re
+import signal
 import subprocess
+import time
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from clis.config.context_budget import CHARS_PER_TOKEN, QUALITY_FILE_TOKENS
 from clis.tools.base import Tool, ToolResult
+from clis.tools.workspace import (
+    artifact_id_from_path,
+    read_artifact,
+    resolve_path,
+    turn_cancelled,
+)
 from clis.utils.logger import get_logger
 
+DEFAULT_COMMAND_TIMEOUT = 120
+MAX_COMMAND_TIMEOUT = 600
+_DEFAULT_READ_LINES = 400
+
 logger = get_logger(__name__)
+
+
+def _clamp_timeout(timeout: int) -> int:
+    try:
+        value = int(timeout)
+    except (TypeError, ValueError):
+        value = DEFAULT_COMMAND_TIMEOUT
+    if value <= 0:
+        value = DEFAULT_COMMAND_TIMEOUT
+    return min(value, MAX_COMMAND_TIMEOUT)
+
+
+def _kill_group(proc: subprocess.Popen) -> None:
+    """Stop a command and its children."""
+    if proc.poll() is not None:
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError, OSError):
+        proc.terminate()
+    try:
+        proc.wait(timeout=0.4)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError):
+        proc.kill()
+    try:
+        proc.wait(timeout=0.4)
+    except subprocess.TimeoutExpired:
+        pass
 
 
 class ListFilesTool(Tool):
@@ -56,7 +102,7 @@ class ListFilesTool(Tool):
     def execute(self, path: str = ".", pattern: str = "*", recursive: bool = False) -> ToolResult:
         """Execute list files."""
         try:
-            path_obj = Path(path).expanduser()
+            path_obj = resolve_path(path)
 
             if not path_obj.exists():
                 return ToolResult(
@@ -182,8 +228,28 @@ class ReadFileTool(Tool):
             auto_chunk: Whether to use automatic chunking
         """
         try:
-            # Expand ~ path
-            path_obj = Path(path).expanduser()
+            artifact_id = artifact_id_from_path(path)
+            if artifact_id is not None:
+                if not artifact_id:
+                    return ToolResult(
+                        success=False,
+                        output="",
+                        error="artifact id must be 12 hex characters",
+                    )
+                text = read_artifact(artifact_id)
+                if not text:
+                    return ToolResult(
+                        success=False,
+                        output="",
+                        error=f"Artifact not found: {artifact_id}",
+                    )
+                return ToolResult(
+                    success=True,
+                    output=text,
+                    metadata={"path": path, "artifact_id": artifact_id},
+                )
+
+            path_obj = resolve_path(path)
             
             if not path_obj.exists():
                 return ToolResult(
@@ -244,6 +310,15 @@ class ReadFileTool(Tool):
                     content += f"\n... (truncated, showing first {max_lines} lines)"
             else:
                 content = f.read()
+                quality_chars = QUALITY_FILE_TOKENS * CHARS_PER_TOKEN
+                if len(content) > quality_chars:
+                    lines = content.splitlines()
+                    kept = lines[:_DEFAULT_READ_LINES]
+                    content = "\n".join(kept)
+                    content += (
+                        f"\n... (truncated, showing first {len(kept)} lines. "
+                        "Pass max_lines or read a later span to continue.)"
+                    )
         
         return ToolResult(
             success=True,
@@ -329,8 +404,8 @@ class ExecuteCommandTool(Tool):
                 },
                 "timeout": {
                     "type": "integer",
-                    "description": "Command timeout in seconds (default: 30)",
-                    "default": 30
+                    "description": "Command timeout in seconds (default: 120)",
+                    "default": DEFAULT_COMMAND_TIMEOUT
                 },
                 "working_directory": {
                     "type": "string",
@@ -356,13 +431,18 @@ class ExecuteCommandTool(Tool):
         """Execute command always requires confirmation."""
         return True
     
-    def execute(self, command: str, timeout: int = 30, working_directory: Optional[str] = None) -> ToolResult:
+    def execute(
+        self,
+        command: str,
+        timeout: int = DEFAULT_COMMAND_TIMEOUT,
+        working_directory: Optional[str] = None,
+    ) -> ToolResult:
         """Execute shell command."""
         try:
-            # Validate working directory if provided
+            timeout = _clamp_timeout(timeout)
             cwd = None
             if working_directory:
-                cwd_path = Path(working_directory)
+                cwd_path = resolve_path(working_directory)
                 if not cwd_path.exists():
                     return ToolResult(
                         success=False,
@@ -375,45 +455,61 @@ class ExecuteCommandTool(Tool):
                         output="",
                         error=f"Working directory is not a directory: {working_directory}"
                     )
-                cwd = str(cwd_path.resolve())
-            
-            result = subprocess.run(
+                cwd = str(cwd_path)
+            else:
+                cwd = str(resolve_path("."))
+
+            proc = subprocess.Popen(
                 command,
                 shell=True,
-                capture_output=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 text=True,
-                timeout=timeout,
-                cwd=cwd
+                cwd=cwd,
+                start_new_session=True,
             )
-            
-            output = result.stdout
-            stderr = result.stderr
-            
-            # Build output
+            started = time.monotonic()
+            stdout = ""
+            stderr = ""
+            while True:
+                if turn_cancelled():
+                    _kill_group(proc)
+                    return ToolResult(
+                        success=False,
+                        output="",
+                        error="Command cancelled",
+                    )
+                remaining = timeout - (time.monotonic() - started)
+                if remaining <= 0:
+                    _kill_group(proc)
+                    return ToolResult(
+                        success=False,
+                        output="",
+                        error=f"Command timed out after {timeout} seconds",
+                    )
+                try:
+                    stdout, stderr = proc.communicate(timeout=min(0.1, remaining))
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+
+            output = stdout or ""
             if stderr:
                 output += f"\n[stderr]\n{stderr}"
-            
-            # Intelligent error analysis and suggestions
+
             error_msg = None
             suggestion = None
-            if result.returncode != 0:
-                error_msg = f"Command exited with code {result.returncode}"
-                suggestion = self._analyze_error(command, result.returncode, stderr)
+            if proc.returncode != 0:
+                error_msg = f"Command exited with code {proc.returncode}"
+                suggestion = self._analyze_error(command, proc.returncode, stderr or "")
                 if suggestion:
-                    error_msg += f"\n\n💡 Suggestion: {suggestion}"
-            
+                    error_msg += f"\n\nSuggestion: {suggestion}"
+
             return ToolResult(
-                success=result.returncode == 0,
+                success=proc.returncode == 0,
                 output=output,
                 error=error_msg,
-                metadata={"exit_code": result.returncode}
-            )
-        
-        except subprocess.TimeoutExpired:
-            return ToolResult(
-                success=False,
-                output="",
-                error=f"Command timed out after {timeout} seconds"
+                metadata={"exit_code": proc.returncode}
             )
         except Exception as e:
             logger.error(f"Error executing command: {e}")
