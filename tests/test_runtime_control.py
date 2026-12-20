@@ -198,6 +198,137 @@ def test_slash_runtime_lists_llamacpp_and_actions():
     assert "llamacpp" in [item.name for item in settings.rows]
 
 
+def test_load_status_and_strata_probe(monkeypatch):
+    from clis.agent.runtime_manager import (
+        LoadState,
+        ensure_runtime_ready,
+        format_load_status,
+        probe_runtime_load,
+        short_load_detail,
+    )
+
+    assert format_load_status("strata", 33, "reading weights") == (
+        "loading strata · reading weights · 33s"
+    )
+    assert short_load_detail("[strata] starting the engine: reading the model's weights ...") == (
+        "reading weights"
+    )
+    assert short_load_detail("[strata] still starting (33 s) - please wait ...") == "starting"
+    assert short_load_detail("[strata] almost ready ...") == "almost ready"
+
+    class _Resp:
+        def __init__(self, status, payload):
+            self.status_code = status
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    config = LLMConfig()
+    apply_local_profile(config, "strata")
+    monkeypatch.setattr(
+        "clis.agent.runtime_manager._http_get",
+        lambda url, headers=None: _Resp(200, {"status": "ok", "loaded": False}),
+    )
+    monkeypatch.setattr("clis.agent.runtime_manager.strata_load_detail", lambda: "mapping experts")
+    loading = probe_runtime_load(config)
+    assert loading == LoadState(reachable=True, ready=False, detail="mapping experts")
+
+    monkeypatch.setattr(
+        "clis.agent.runtime_manager._http_get",
+        lambda url, headers=None: _Resp(200, {"status": "ok", "loaded": True}),
+    )
+    ready = probe_runtime_load(config)
+    assert ready.ready is True
+
+    monkeypatch.setattr(
+        "clis.agent.runtime_manager.probe_runtime_load",
+        lambda config: LoadState(reachable=True, ready=True),
+    )
+    phrases = []
+    result = ensure_runtime_ready(config, on_progress=phrases.append, start=False)
+    assert result.ok
+    assert phrases == []
+
+
+def test_ollama_ready_requires_the_loaded_model(monkeypatch):
+    from clis.agent.runtime_manager import (
+        LoadState,
+        begin_runtime_preload,
+        ollama_names_match,
+        probe_runtime_load,
+        reset_runtime_preload,
+    )
+
+    assert ollama_names_match("qwen4", "qwen4:latest")
+    assert not ollama_names_match("qwen4:7b", "qwen4:latest")
+
+    class _Resp:
+        def __init__(self, status, payload):
+            self.status_code = status
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    config = LLMConfig()
+    apply_local_profile(config, "ollama")
+    config.model.name = "qwen4"
+
+    def fake_get(url, headers=None):
+        if url.endswith("/api/tags"):
+            return _Resp(200, {"models": [{"name": "qwen4:latest"}]})
+        if url.endswith("/api/ps"):
+            return _Resp(200, {"models": []})
+        return None
+
+    monkeypatch.setattr("clis.agent.runtime_manager._http_get", fake_get)
+    loading = probe_runtime_load(config)
+    assert loading == LoadState(reachable=True, ready=False, detail="loading model")
+
+    def loaded_get(url, headers=None):
+        if url.endswith("/api/tags"):
+            return _Resp(200, {"models": [{"name": "qwen4:latest"}]})
+        if url.endswith("/api/ps"):
+            return _Resp(200, {"models": [{"name": "qwen4:latest"}]})
+        return None
+
+    monkeypatch.setattr("clis.agent.runtime_manager._http_get", loaded_get)
+    assert probe_runtime_load(config).ready is True
+
+    reset_runtime_preload()
+    begin_runtime_preload(config)
+    from clis.agent import runtime_manager
+
+    assert runtime_manager._PRELOAD_THREAD is None
+
+
+def test_print_runner_shows_load_progress(monkeypatch, tmp_path):
+    from clis.agent.session_agent import AgentEvent
+    from clis.config.manager import ConfigManager
+    from clis.tui.print_runner import run_print
+
+    (tmp_path / "llm.yaml").write_text("provider: ollama\n", encoding="utf-8")
+    (tmp_path / "base.yaml").write_text("{}", encoding="utf-8")
+    (tmp_path / "safety.yaml").write_text("{}", encoding="utf-8")
+    manager = ConfigManager(config_dir=tmp_path)
+    seen = []
+
+    def fake_run_turn(self, query):
+        yield AgentEvent(type="status", content="loading ollama · starting · 2s", meta={"phase": "loading"})
+        yield AgentEvent(type="done", content="ok")
+
+    monkeypatch.setattr("clis.tui.print_runner.SessionAgent.run_turn", fake_run_turn)
+    monkeypatch.setattr(
+        "clis.tui.print_runner.click.echo",
+        lambda message="", nl=True, err=False: seen.append((message, err)),
+    )
+    code = run_print("hello", config_manager=manager, verbose=False)
+    assert code == 0
+    assert ("loading ollama · starting · 2s", True) in seen
+    assert ("ok", False) in seen
+
+
 def test_llamacpp_remove_clears_config_reference():
     from clis.agent.runtime_manager import remove_model
 
