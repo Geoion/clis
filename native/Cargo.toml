@@ -1,6 +1,6 @@
 [package]
 name = "clis-native"
-version = "0.2.3"
+version = "0.2.4"
 edition = "2021"
 description = "Native search, listing, and context packing for CLIS"
 license = "Apache-2.0"
@@ -19,3 +19,4 @@ grep-regex = "0.1"
 grep-searcher = "0.1"
 globset = "0.4"
 regex = "1"
+tokenizers = "0.21"
