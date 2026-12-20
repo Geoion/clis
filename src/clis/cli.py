@@ -96,6 +96,14 @@ def main(
         click.echo("Warning: Configuration not found. Please run 'clis init' first.", err=True)
         sys.exit(1)
 
+    try:
+        from clis.agent.runtime_manager import begin_runtime_preload
+
+        begin_runtime_preload(config_manager.load_llm_config())
+        mark("runtime_preload")
+    except (ValueError, OSError):
+        pass
+
     from clis.session.manager import SessionManager
 
     session_manager = SessionManager()
