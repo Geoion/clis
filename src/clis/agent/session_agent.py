@@ -9,10 +9,12 @@ Emits AgentEvent for TUI / print runners (thinking, tool_*, done, error, …).
 
 from __future__ import annotations
 
+import queue
 import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Generator, List, Optional
 
+from clis.agent.permissions import PermissionGate
 from clis.config import ConfigManager
 from clis.config.profiles import cloud_provider_message, is_local_provider
 from clis.session.manager import SessionManager
@@ -38,7 +40,7 @@ EventCallback = Callable[["AgentEvent"], None]
 class AgentEvent:
     """Structured event emitted during a turn."""
 
-    type: str  # thinking | tool_start | tool_result | text | done | error | cancelled | warning
+    type: str  # thinking | tool_start | tool_result | text | done | error | cancelled | warning | status | notice | permission
     content: str = ""
     meta: Dict[str, Any] = field(default_factory=dict)
 
@@ -68,6 +70,8 @@ class SessionAgent:
         self.auto_approve = auto_approve
         self._cancel = threading.Event()
         self._local_memory = None
+        self.permission_gate = PermissionGate()
+        self.followups: queue.Queue = queue.Queue()
 
     @property
     def tools(self) -> List[Tool]:
@@ -88,6 +92,19 @@ class SessionAgent:
     def cancel(self) -> None:
         """Request cancellation of the current turn."""
         self._cancel.set()
+        gate = getattr(self, "permission_gate", None)
+        if gate is not None:
+            gate.decide("deny")
+
+    def decide_permission(self, decision: str) -> None:
+        """Answer the permission prompt currently blocking the loop."""
+        self.permission_gate.decide(decision)
+
+    def enqueue_followup(self, text: str) -> None:
+        """Queue a message to inject after the current tool batch."""
+        cleaned = (text or "").strip()
+        if cleaned:
+            self.followups.put(cleaned)
 
     def reset_cancel(self) -> None:
         """Clear the cancel flag before a new turn."""
@@ -111,7 +128,14 @@ class SessionAgent:
 
         if self._local_memory is None:
             self._local_memory = WorkingMemory()
-        loop = LocalToolLoop(self.config_manager, self.tools, self._local_memory)
+        loop = LocalToolLoop(
+            self.config_manager,
+            self.tools,
+            self._local_memory,
+            auto_approve=self.auto_approve,
+            permission_gate=self.permission_gate,
+            followups=self.followups,
+        )
         query = user_text(self.session)
         try:
             for event in loop.run(
@@ -135,6 +159,12 @@ class SessionAgent:
         Yields AgentEvent objects. Final assistant text is stored on the session.
         """
         self.reset_cancel()
+        self.permission_gate.reset_turn()
+        while True:
+            try:
+                self.followups.get_nowait()
+            except queue.Empty:
+                break
         self.session.add_message("user", user_query)
         self.session_manager.save(self.session)
 
