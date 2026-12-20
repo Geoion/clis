@@ -11,24 +11,33 @@ import os
 import shutil
 import signal
 import subprocess
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional
+from typing import Callable, Generator, List, Optional
 
+import requests
+
+from clis.agent.providers.local_openai import server_origin
 from clis.agent.runtime_ctl import (
     RuntimeResult,
+    _candidate_urls,
     detect_local_runtimes,
     llamacpp_argv,
     runtime_binary,
     unsloth_argv,
 )
 from clis.config.models import LLMConfig
-from clis.config.profiles import LOCAL_PROVIDERS, is_local_provider
+from clis.config.profiles import DEFAULT_BASE_URLS, LOCAL_PROVIDERS, is_local_provider
 from clis.utils.platform import get_clis_dir
 
 _OLLAMA_APP = Path("/Applications/Ollama.app")
 _ACTIONS = ("install", "upgrade", "start", "stop", "models", "pull", "rm")
+LOAD_TIMEOUT_SECONDS = 600
+LOAD_POLL_SECONDS = 0.5
+_LOAD_LOCK = threading.Lock()
+_LOAD_PROBE_TIMEOUT = 1.0
 
 
 @dataclass
@@ -312,6 +321,532 @@ def start_runtime(config: LLMConfig) -> RuntimeResult:
         argv=argv,
         ok=True,
     )
+
+
+@dataclass
+class LoadState:
+    """Whether the configured runtime can answer, and a short load phrase."""
+
+    reachable: bool
+    ready: bool
+    detail: str = ""
+
+
+def format_load_status(provider: str, elapsed_s: float = 0.0, detail: str = "") -> str:
+    """One status phrase for a runtime that is still loading."""
+    parts = [f"loading {provider}"]
+    if detail:
+        parts.append(detail)
+    if elapsed_s >= 1:
+        parts.append(f"{int(elapsed_s)}s")
+    return " · ".join(parts)
+
+
+def _load_headers(config: LLMConfig) -> dict:
+    if config.api.key:
+        return {"Authorization": f"Bearer {config.api.key}"}
+    return {}
+
+
+def _http_get(url: str, headers: Optional[dict] = None):
+    try:
+        return requests.get(url, headers=headers or {}, timeout=_LOAD_PROBE_TIMEOUT)
+    except requests.RequestException:
+        return None
+
+
+def _load_urls(config: LLMConfig) -> List[str]:
+    urls: List[str] = []
+    if config.api.base_url:
+        urls.append(config.api.base_url)
+    for url in _candidate_urls(config.provider):
+        if url not in urls:
+            urls.append(url)
+    if not urls:
+        urls.append(DEFAULT_BASE_URLS.get(config.provider, ""))
+    return [url for url in urls if url]
+
+
+def short_load_detail(line: str) -> str:
+    """Turn a runtime log line into a short status-bar phrase."""
+    text = (line or "").strip()
+    lowered = text.lower()
+    if "almost ready" in lowered:
+        return "almost ready"
+    if "expert cache" in lowered or "filling the gpu" in lowered:
+        return "filling expert cache"
+    if "mapping the experts" in lowered or "experts loaded" in lowered:
+        return "mapping experts"
+    if "reading the model's weights" in lowered or "reading the model" in lowered:
+        return "reading weights"
+    if "loading the vision" in lowered:
+        return "loading vision"
+    if "loading the model" in lowered or "loading model" in lowered:
+        return "loading model"
+    if "still starting" in lowered:
+        return "starting"
+    if "starting the engine" in lowered:
+        return "starting"
+    return ""
+
+
+def strata_load_detail() -> str:
+    """Read the newest Strata server log for the current load step."""
+    folder = Path.home() / ".local" / "state" / "strata" / "runtime"
+    if not folder.is_dir():
+        return ""
+    logs = sorted(folder.glob("*.server.log"), key=lambda path: path.stat().st_mtime, reverse=True)
+    if not logs:
+        return ""
+    try:
+        lines = logs[0].read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return ""
+    for line in reversed(lines[-80:]):
+        lowered = line.lower()
+        if lowered.startswith("ready:") or "reading the prompt" in lowered or "answering:" in lowered:
+            return ""
+        if "done:" in lowered:
+            return ""
+        detail = short_load_detail(line)
+        if detail:
+            return detail
+    return ""
+
+
+def probe_runtime_load(config: LLMConfig) -> LoadState:
+    """See whether the configured runtime is reachable and ready to answer."""
+    headers = _load_headers(config)
+    provider = config.provider
+    if provider == "strata":
+        for base in _load_urls(config):
+            response = _http_get(server_origin(base) + "/health", headers)
+            if response is None:
+                continue
+            if response.status_code == 401:
+                return LoadState(reachable=True, ready=True)
+            if response.status_code != 200:
+                continue
+            try:
+                payload = response.json()
+            except ValueError:
+                return LoadState(reachable=True, ready=True)
+            loaded = payload.get("loaded") if isinstance(payload, dict) else True
+            if loaded is False:
+                return LoadState(
+                    reachable=True,
+                    ready=False,
+                    detail=strata_load_detail() or "loading model",
+                )
+            return LoadState(reachable=True, ready=True)
+        return LoadState(reachable=False, ready=False, detail="starting")
+    if provider == "llamacpp":
+        saw_loading = False
+        for base in _load_urls(config):
+            response = _http_get(server_origin(base) + "/health", headers)
+            if response is None:
+                models = _http_get(base.rstrip("/") + "/models", headers)
+                if models is not None and models.status_code in (200, 401):
+                    return LoadState(reachable=True, ready=True)
+                continue
+            if response.status_code in (200, 401):
+                return LoadState(reachable=True, ready=True)
+            if response.status_code == 503:
+                saw_loading = True
+        if saw_loading:
+            return LoadState(reachable=True, ready=False, detail="loading model")
+        return LoadState(reachable=False, ready=False)
+    if provider == "ollama":
+        for base in _load_urls(config):
+            response = _http_get(base.rstrip("/") + "/api/tags", headers)
+            if response is None or response.status_code not in (200, 401):
+                continue
+            if ollama_model_loaded(config, base):
+                return LoadState(reachable=True, ready=True)
+            return LoadState(reachable=True, ready=False, detail="loading model")
+        return LoadState(reachable=False, ready=False)
+    for base in _load_urls(config):
+        response = _http_get(base.rstrip("/") + "/models", headers)
+        if response is not None and response.status_code in (200, 401):
+            return LoadState(reachable=True, ready=True)
+    return LoadState(reachable=False, ready=False)
+
+
+def ollama_names_match(wanted: str, reported: str) -> bool:
+    """Match an Ollama model name, treating a missing tag as ``:latest``."""
+    left = (wanted or "").strip().lower()
+    right = (reported or "").strip().lower()
+    if not left or not right:
+        return False
+    if left == right:
+        return True
+    return left + ":latest" == right or right + ":latest" == left
+
+
+def ollama_model_loaded(config: LLMConfig, base_url: str = "") -> bool:
+    """True when ``/api/ps`` already lists the configured Ollama model."""
+    base = (base_url or config.api.base_url or DEFAULT_BASE_URLS["ollama"]).rstrip("/")
+    response = _http_get(base + "/api/ps", _load_headers(config))
+    if response is None or response.status_code != 200:
+        return False
+    try:
+        payload = response.json()
+    except ValueError:
+        return False
+    wanted = config.model.name or config.runtime.model or ""
+    rows = payload.get("models") if isinstance(payload, dict) else None
+    if not isinstance(rows, list):
+        return False
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        reported = str(item.get("name") or item.get("model") or "")
+        if ollama_names_match(wanted, reported):
+            return True
+    return False
+
+
+_OLLAMA_WARMUP_LOCK = threading.Lock()
+_OLLAMA_WARMUP_THREAD: Optional[threading.Thread] = None
+_OLLAMA_WARMUP_ERROR = ""
+
+
+def _warmup_ollama(config: LLMConfig) -> None:
+    """Ask Ollama to load the configured model before the first chat."""
+    global _OLLAMA_WARMUP_ERROR
+    from clis.agent.runtime_ctl import desired_context_token
+
+    base = (config.api.base_url or DEFAULT_BASE_URLS["ollama"]).rstrip("/")
+    payload = {
+        "model": config.model.name or config.runtime.model,
+        "prompt": "",
+        "stream": False,
+        "keep_alive": config.runtime.keep_alive or "30m",
+        "options": {"num_ctx": desired_context_token(config)},
+    }
+    try:
+        response = requests.post(
+            base + "/api/generate",
+            json=payload,
+            headers=_load_headers(config),
+            timeout=LOAD_TIMEOUT_SECONDS,
+        )
+        if response.status_code >= 400:
+            _OLLAMA_WARMUP_ERROR = (response.text or f"HTTP {response.status_code}").strip()
+    except requests.RequestException as exc:
+        _OLLAMA_WARMUP_ERROR = str(exc)
+
+
+def start_ollama_warmup(config: LLMConfig) -> None:
+    """Load the Ollama model in the background if it is not already resident."""
+    global _OLLAMA_WARMUP_THREAD, _OLLAMA_WARMUP_ERROR
+    with _OLLAMA_WARMUP_LOCK:
+        if _OLLAMA_WARMUP_THREAD is not None and _OLLAMA_WARMUP_THREAD.is_alive():
+            return
+        _OLLAMA_WARMUP_ERROR = ""
+        _OLLAMA_WARMUP_THREAD = threading.Thread(
+            target=_warmup_ollama,
+            args=(config,),
+            name="clis-ollama-warmup",
+            daemon=True,
+        )
+        _OLLAMA_WARMUP_THREAD.start()
+
+
+def ollama_warmup_error() -> str:
+    thread = _OLLAMA_WARMUP_THREAD
+    if thread is not None and thread.is_alive():
+        return ""
+    return _OLLAMA_WARMUP_ERROR
+
+
+def strata_is_starting() -> bool:
+    """True when ``strata launch --status`` reports a start already in progress."""
+    if shutil.which("strata") is None:
+        return False
+    proc = _run(["strata", "launch", "--status", "--output", "json"], timeout=8)
+    text = (proc.stdout or "").strip()
+    if not text:
+        return False
+    first = text.splitlines()[0]
+    try:
+        payload = json.loads(first)
+    except ValueError:
+        return "starting" in text.lower()
+    rows = payload.get("running") if isinstance(payload, dict) else None
+    if not isinstance(rows, list):
+        return False
+    return any(isinstance(row, dict) and row.get("state") == "starting" for row in rows)
+
+
+def _spawn_strata(config: LLMConfig) -> tuple:
+    """Launch Strata without waiting, so load progress can be polled."""
+    from clis.agent.runtime_ctl import strata_argv
+
+    if shutil.which("strata") is None:
+        return None, [], RuntimeResult(message="strata is not on PATH.", argv=[], ok=False)
+    argv = strata_argv(config, plan=False, restart=False)
+    try:
+        proc = subprocess.Popen(  # noqa: S603
+            argv,
+            start_new_session=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except OSError as exc:
+        return None, argv, RuntimeResult(
+            message=f"Failed to start strata: {exc}",
+            argv=argv,
+            ok=False,
+        )
+    return proc, argv, RuntimeResult(message="starting strata", argv=argv, ok=True)
+
+
+def iter_runtime_ready(
+    config: LLMConfig,
+    *,
+    start: bool = True,
+    timeout: int = LOAD_TIMEOUT_SECONDS,
+    cancelled: Optional[Callable[[], bool]] = None,
+) -> Generator[str, None, RuntimeResult]:
+    """Yield load phrases until the runtime is ready, then return the result."""
+    if not is_local_provider(config.provider):
+        return RuntimeResult(message=f"{config.provider} is not a local runtime.", argv=[], ok=False)
+    with _LOAD_LOCK:
+        started = time.monotonic()
+        launched = False
+        launcher = None
+        argv: List[str] = []
+        last_phrase = ""
+        while True:
+            if cancelled is not None and cancelled():
+                return RuntimeResult(message="Cancelled while loading the runtime.", argv=argv, ok=False)
+            state = probe_runtime_load(config)
+            elapsed = time.monotonic() - started
+            if state.ready:
+                if launched and config.provider == "strata" and argv:
+                    _write_owned_marker("strata", argv)
+                return RuntimeResult(
+                    message=f"{config.provider} is ready.",
+                    argv=argv,
+                    ok=True,
+                )
+            if start and not launched and not state.reachable and not (
+                config.provider == "strata" and strata_is_starting()
+            ):
+                if config.provider == "strata":
+                    launcher, argv, spawned = _spawn_strata(config)
+                else:
+                    spawned = start_runtime(config)
+                    argv = list(spawned.argv)
+                if not spawned.ok:
+                    return spawned
+                launched = True
+            if (
+                start
+                and config.provider == "ollama"
+                and state.reachable
+                and not state.ready
+            ):
+                start_ollama_warmup(config)
+                warmup_error = ollama_warmup_error()
+                if warmup_error:
+                    return RuntimeResult(
+                        message=f"Ollama could not load {config.model.name}: {warmup_error}",
+                        argv=argv,
+                        ok=False,
+                    )
+            if (
+                launcher is not None
+                and launcher.poll() is not None
+                and launcher.returncode not in (0, None)
+                and not state.reachable
+            ):
+                return RuntimeResult(
+                    message=f"strata launch exited with {launcher.returncode}.",
+                    argv=argv,
+                    ok=False,
+                )
+            if elapsed >= timeout:
+                return RuntimeResult(
+                    message=f"{config.provider} did not become ready within {timeout}s.",
+                    argv=argv,
+                    ok=False,
+                )
+            phrase = format_load_status(
+                config.provider,
+                elapsed,
+                state.detail or ("starting" if not state.reachable else "loading model"),
+            )
+            if phrase != last_phrase:
+                yield phrase
+                last_phrase = phrase
+            time.sleep(LOAD_POLL_SECONDS)
+
+
+def ensure_runtime_ready(
+    config: LLMConfig,
+    on_progress: Optional[Callable[[str], None]] = None,
+    *,
+    start: bool = True,
+    timeout: int = LOAD_TIMEOUT_SECONDS,
+    cancelled: Optional[Callable[[], bool]] = None,
+) -> RuntimeResult:
+    """Start the configured runtime if needed and wait until it can answer."""
+    walker = iter_runtime_ready(
+        config,
+        start=start,
+        timeout=timeout,
+        cancelled=cancelled,
+    )
+    try:
+        while True:
+            phrase = next(walker)
+            if on_progress is not None:
+                on_progress(phrase)
+    except StopIteration as stop:
+        result = stop.value
+        if isinstance(result, RuntimeResult):
+            return result
+        return RuntimeResult(message="Runtime load finished.", argv=[], ok=True)
+
+
+_PRELOAD_LOCK = threading.Lock()
+_PRELOAD_THREAD: Optional[threading.Thread] = None
+_PRELOAD_KEY: Optional[tuple] = None
+_PRELOAD_PHRASE = ""
+_PRELOAD_RESULT: Optional[RuntimeResult] = None
+_PRELOAD_DONE = threading.Event()
+_PRELOAD_LISTENERS: List[Callable[[str], None]] = []
+
+
+def _preload_key(config: LLMConfig) -> tuple:
+    return (
+        config.provider,
+        config.api.base_url or "",
+        config.model.name or "",
+        config.runtime.model or "",
+    )
+
+
+def reset_runtime_preload() -> None:
+    """Drop preload state. Tests call this between cases."""
+    global _PRELOAD_THREAD, _PRELOAD_KEY, _PRELOAD_PHRASE, _PRELOAD_RESULT
+    with _PRELOAD_LOCK:
+        _PRELOAD_THREAD = None
+        _PRELOAD_KEY = None
+        _PRELOAD_PHRASE = ""
+        _PRELOAD_RESULT = None
+        _PRELOAD_DONE.clear()
+        _PRELOAD_LISTENERS.clear()
+
+
+def begin_runtime_preload(config: LLMConfig) -> None:
+    """Start loading the configured runtime without waiting for the TUI."""
+    global _PRELOAD_THREAD, _PRELOAD_KEY, _PRELOAD_PHRASE, _PRELOAD_RESULT
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return
+    if not is_local_provider(config.provider):
+        return
+    key = _preload_key(config)
+    with _PRELOAD_LOCK:
+        if _PRELOAD_THREAD is not None and _PRELOAD_THREAD.is_alive() and _PRELOAD_KEY == key:
+            return
+        if (
+            _PRELOAD_RESULT is not None
+            and _PRELOAD_RESULT.ok
+            and _PRELOAD_KEY == key
+            and probe_runtime_load(config).ready
+        ):
+            return
+        _PRELOAD_KEY = key
+        _PRELOAD_PHRASE = format_load_status(config.provider, 0, "starting")
+        _PRELOAD_RESULT = None
+        _PRELOAD_DONE.clear()
+
+        def run() -> None:
+            global _PRELOAD_PHRASE, _PRELOAD_RESULT
+
+            def progress(text: str) -> None:
+                global _PRELOAD_PHRASE
+                _PRELOAD_PHRASE = text
+                for listener in list(_PRELOAD_LISTENERS):
+                    try:
+                        listener(text)
+                    except Exception:
+                        continue
+
+            result = ensure_runtime_ready(config, on_progress=progress)
+            if result.ok:
+                try:
+                    from clis.config.runtime_tokenizer import bind_runtime
+
+                    bind_runtime(config)
+                except Exception:
+                    pass
+                _PRELOAD_PHRASE = ""
+            _PRELOAD_RESULT = result
+            _PRELOAD_DONE.set()
+
+        _PRELOAD_THREAD = threading.Thread(
+            target=run,
+            name="clis-runtime-preload",
+            daemon=True,
+        )
+        _PRELOAD_THREAD.start()
+
+
+def subscribe_runtime_preload(listener: Callable[[str], None]) -> None:
+    """Receive later load phrases from the background preload."""
+    with _PRELOAD_LOCK:
+        if listener not in _PRELOAD_LISTENERS:
+            _PRELOAD_LISTENERS.append(listener)
+        phrase = _PRELOAD_PHRASE
+    if phrase:
+        listener(phrase)
+
+
+def iter_runtime_preload(
+    config: LLMConfig,
+    cancelled: Optional[Callable[[], bool]] = None,
+) -> Generator[str, None, RuntimeResult]:
+    """Join the early preload, starting it first when nothing is in flight."""
+    begin_runtime_preload(config)
+    if os.environ.get("PYTEST_CURRENT_TEST") and _PRELOAD_THREAD is None:
+        return RuntimeResult(message="preload skipped", argv=[], ok=True)
+    last = ""
+    while not _PRELOAD_DONE.wait(0.2):
+        if cancelled is not None and cancelled():
+            return RuntimeResult(message="Cancelled while loading the runtime.", argv=[], ok=False)
+        phrase = _PRELOAD_PHRASE
+        if phrase and phrase != last:
+            yield phrase
+            last = phrase
+    result = _PRELOAD_RESULT
+    if isinstance(result, RuntimeResult):
+        return result
+    return RuntimeResult(message="Runtime load finished.", argv=[], ok=True)
+
+
+def wait_runtime_preload(
+    config: LLMConfig,
+    on_progress: Optional[Callable[[str], None]] = None,
+    cancelled: Optional[Callable[[], bool]] = None,
+) -> RuntimeResult:
+    """Block until the early preload finishes."""
+    if on_progress is not None:
+        subscribe_runtime_preload(on_progress)
+    walker = iter_runtime_preload(config, cancelled=cancelled)
+    try:
+        while True:
+            phrase = next(walker)
+            if on_progress is not None:
+                on_progress(phrase)
+    except StopIteration as stop:
+        result = stop.value
+        if isinstance(result, RuntimeResult):
+            return result
+        return RuntimeResult(message="Runtime load finished.", argv=[], ok=True)
 
 
 def stop_runtime(provider: str) -> RuntimeResult:
