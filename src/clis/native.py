@@ -52,6 +52,19 @@ def reset_native_cache() -> None:
     _failed = False
 
 
+def list_files(
+    path: str,
+    pattern: str = "*",
+    recursive: bool = False,
+    max_files: int = 400,
+) -> dict[str, Any] | None:
+    """Ignore-aware listing, or None when the extension is unavailable."""
+    module = native_module()
+    if module is None or not hasattr(module, "list_files"):
+        return None
+    return module.list_files(path, pattern, recursive, max_files)
+
+
 def grep_search(
     pattern: str,
     path: str,
