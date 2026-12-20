@@ -151,9 +151,9 @@ def set_config(key: str, value: str, restart: bool) -> None:
             click.echo(f"Set {key} = {label}")
             return
         if normalized == "provider":
-            if value not in {"ollama", "strata", "unsloth"}:
+            if value not in {"ollama", "strata", "unsloth", "llamacpp"}:
                 click.echo(
-                    "Error: CLIS only runs ollama, strata, or unsloth.",
+                    "Error: CLIS only runs ollama, strata, unsloth, or llamacpp.",
                     err=True,
                 )
                 raise SystemExit(1)
