@@ -28,7 +28,7 @@ COMMANDS: Dict[str, SlashCommand] = {
     "effort": SlashCommand("effort", "Thinking level: off, low, medium, high", "effort"),
     "thinking": SlashCommand("thinking", "Same as /effort", "effort"),
     "model": SlashCommand("model", "Show or set the active LLM model", "model"),
-    "runtime": SlashCommand("runtime", "Switch local runtime: ollama, strata, unsloth", "runtime"),
+    "runtime": SlashCommand("runtime", "Switch, install, start, or list runtime models", "runtime"),
     "context": SlashCommand("context", "Set context size (256k). Add --restart to relaunch", "context"),
     "kv": SlashCommand("kv", "Set Strata --kv (q4_0, int8, k8v4, fp16)", "kv"),
     "port": SlashCommand("port", "Set the local runtime port", "port"),
@@ -40,6 +40,8 @@ COMMANDS: Dict[str, SlashCommand] = {
     "new": SlashCommand("new", "Start a new session", "new"),
     "resume": SlashCommand("resume", "Resume a session: resume <id>", "resume"),
     "clear": SlashCommand("clear", "Clear the message view", "clear"),
+    "compact": SlashCommand("compact", "Compact older history now", "compact"),
+    "plan": SlashCommand("plan", "Plan mode: read only until the plan is confirmed", "plan"),
     "doctor": SlashCommand("doctor", "Run environment health checks", "doctor"),
     "version": SlashCommand("version", "Show CLIS version", "version"),
     "exit": SlashCommand("exit", "Exit CLIS", "exit"),
@@ -131,6 +133,15 @@ _RUNTIMES = (
     ("ollama", "Ollama on port 11434"),
     ("strata", "Strata on port 8080"),
     ("unsloth", "Unsloth on port 8000"),
+    ("llamacpp", "llama.cpp on port 9931"),
+)
+
+_RUNTIME_ACTIONS = (
+    ("install", "Install the current runtime"),
+    ("upgrade", "Upgrade the current runtime"),
+    ("start", "Start the current runtime"),
+    ("stop", "Stop a runtime CLIS started"),
+    ("models", "List models from this runtime"),
 )
 
 _KV_TYPES = (
@@ -144,12 +155,13 @@ _PORTS = (
     ("11434", "Ollama default"),
     ("8080", "Strata default"),
     ("8000", "Unsloth default"),
+    ("9931", "llama.cpp default"),
 )
 
 _CONTEXT_PRESETS = tuple((f"{step}k", f"{step}k context") for step in _K_STEPS)
 
 _CONFIG_KEYS = (
-    ("provider", "Local runtime: ollama, strata, unsloth"),
+    ("provider", "Local runtime: ollama, strata, unsloth, llamacpp"),
     ("model.name", "Model name"),
     ("model.reasoning_effort", "Thinking level: off, low, medium, high"),
     ("model.hide_thinking", "Hide thinking text. true or false"),
@@ -181,6 +193,7 @@ class SlashContext:
     hide_thinking: str = ""
     temperature: str = ""
     port: str = ""
+    permission_mode: str = "default"
     session_id: str = ""
     models: Tuple[str, ...] = ()
     # idle, loading, ready, empty, error
@@ -272,7 +285,7 @@ def live_catalog_kind(text: str) -> str:
 
 
 def _needs_restart(ctx: SlashContext, command: str) -> bool:
-    return ctx.provider in ("strata", "unsloth") and command in _LAUNCH_COMMANDS
+    return ctx.provider in ("strata", "unsloth", "llamacpp") and command in _LAUNCH_COMMANDS
 
 
 def _is_current(value: str, current: str) -> bool:
@@ -361,6 +374,9 @@ def _runtime_rows(prefix: str, ctx: SlashContext, action: str) -> List[SlashComp
                 action,
             )
         )
+    if prefix == "/runtime":
+        for name, desc in _RUNTIME_ACTIONS:
+            rows.append(_row(f"{prefix} {name}", name, desc, name, action))
     return rows
 
 
@@ -498,6 +514,7 @@ _SETTINGS_ROWS = (
     ("context", "Context size"),
     ("kv", "Strata KV type"),
     ("port", "Port"),
+    ("permission_mode", "Permission mode"),
 )
 
 
@@ -511,6 +528,7 @@ def _setting_value(key: str, ctx: SlashContext) -> str:
         "context": ctx.context,
         "kv": ctx.kv,
         "port": ctx.port,
+        "permission_mode": ctx.permission_mode,
     }
     return values.get(key) or "—"
 
@@ -561,6 +579,22 @@ def _settings_value_menu(key: str, ctx: SlashContext) -> SlashMenu:
             title=title,
             question=question,
             rows=_choice_rows(prefix, choices, ctx.kv, action),
+        )
+    if key == "permission_mode":
+        choices = _with_current(
+            (
+                ("default", "Ask before writes and commands"),
+                ("accept_edits", "Allow file edits this session"),
+                ("bypass", "Allow writes and commands"),
+                ("plan", "Read only until the plan is confirmed"),
+            ),
+            ctx.permission_mode,
+            "Current permission mode",
+        )
+        return SlashMenu(
+            title=title,
+            question="Choose a permission mode",
+            rows=_choice_rows(prefix, choices, ctx.permission_mode, "run"),
         )
     if key == "port":
         choices = _with_current(_PORTS, ctx.port, "Current port")
@@ -759,6 +793,21 @@ def _arg_menu(draft: SlashDraft, ctx: SlashContext) -> SlashMenu:
     if name == "runtime":
         if done:
             value = done[0]
+            if value in ("pull", "rm") and len(done) > 1:
+                target = done[1]
+                return SlashMenu(
+                    title=f"/runtime › {value}",
+                    question="Apply this value",
+                    rows=[
+                        _row(
+                            f"/runtime {value} {target}",
+                            target,
+                            "Apply this value",
+                            f"{value} {target}",
+                            "run",
+                        )
+                    ],
+                )
             return SlashMenu(
                 title=f"/runtime › {value}",
                 question="Apply this value",
@@ -766,7 +815,7 @@ def _arg_menu(draft: SlashDraft, ctx: SlashContext) -> SlashMenu:
             )
         return SlashMenu(
             title="/runtime",
-            question="Choose a runtime",
+            question="Choose a runtime or an action",
             rows=_runtime_rows("/runtime", ctx, "run"),
         )
     if name == "kv":
@@ -790,6 +839,22 @@ def _arg_menu(draft: SlashDraft, ctx: SlashContext) -> SlashMenu:
         return _apply_menu(done)
     if name == "config":
         return _config_menu(done, ctx)
+    if name == "plan":
+        if done:
+            value = done[0]
+            return SlashMenu(
+                title=f"/plan › {value}",
+                question="Apply this value",
+                rows=[_row(f"/plan {value}", value, "Apply this value", value, "run")],
+            )
+        return SlashMenu(
+            title="/plan",
+            question="Turn plan mode on or off",
+            rows=[
+                _row("/plan on", "on", "Read only until the plan is confirmed", "on", "run"),
+                _row("/plan off", "off", "Leave plan mode", "off", "run"),
+            ],
+        )
     if name == "settings":
         return _settings_menu(done, ctx)
     if name == "tree":
@@ -920,7 +985,7 @@ def list_help() -> str:
     lines.append("Esc goes back one level. Choose other to type a custom value.")
     lines.append(
         "Keys: Enter select · Tab fill · Esc back · Alt+Enter newline · "
-        "Ctrl+C clear · Ctrl+D quit · Ctrl+T thinking · Shift+Tab effort"
+        "Esc cancel turn · Ctrl+C cancel or clear · Ctrl+D quit · Ctrl+T thinking · Shift+Tab effort"
     )
     return "\n".join(lines)
 
