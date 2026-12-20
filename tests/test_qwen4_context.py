@@ -47,7 +47,9 @@ from clis.agent.runtime_ctl import (
     handle_runtime_command,
     model_names_from_payload,
     preferred_runtime_index,
+    align_strata_launch,
     strata_argv,
+    strata_names,
     unsloth_argv,
 )
 from clis.agent.working_memory import WorkingMemory
@@ -426,6 +428,41 @@ def test_runtime_commands_do_not_restart_without_flag(tmp_path: Path):
         handle_runtime_command(manager, "context", "1048576")
 
 
+def test_strata_launch_uses_family_and_size_not_the_served_id(tmp_path: Path):
+    assert strata_names("qwen4-35b-a3b-ultra") == (
+        "qwen4-35b-a3b",
+        "ultra",
+        "qwen4-35b-a3b-ultra",
+    )
+    assert strata_names("ultra") == ("qwen4-35b-a3b", "ultra", "qwen4-35b-a3b-ultra")
+    assert strata_names("SQ-96") == (None, "SQ-96", "SQ-96")
+
+    config = LLMConfig()
+    apply_local_profile(config, "strata")
+    config.model.name = "qwen4-35b-a3b-ultra"
+    config.runtime.model = "qwen4-35b-a3b-ultra"
+    config.runtime.family = None
+    config.runtime.context = "256k"
+    config.runtime.ctx_size = 524288
+    plan = strata_argv(config, plan=True)
+    assert plan[plan.index("--family") + 1] == "qwen4-35b-a3b"
+    assert plan[plan.index("--model") + 1] == "ultra"
+    assert plan[plan.index("--context") + 1] == "256k"
+    align_strata_launch(config)
+    assert config.model.name == "qwen4-35b-a3b-ultra"
+    assert config.runtime.model == "ultra"
+    assert config.runtime.family == "qwen4-35b-a3b"
+
+    manager = ConfigManager(config_dir=tmp_path)
+    handle_runtime_command(manager, "runtime", "strata")
+    picked = handle_runtime_command(manager, "model", "qwen4-35b-a3b-ultra")
+    assert picked.ok
+    saved = manager.load_llm_config()
+    assert saved.runtime.model == "ultra"
+    assert saved.runtime.family == "qwen4-35b-a3b"
+    assert saved.model.name == "qwen4-35b-a3b-ultra"
+
+
 def test_thinking_switch_round_trip(tmp_path: Path):
     manager = ConfigManager(config_dir=tmp_path)
     assert save_thinking_level(manager, "off") == "off"
@@ -473,6 +510,30 @@ def test_recent_context_keeps_early_user_text():
     assert "do not forget the auth constraint" in text
     assert "continue" in text
     assert "USER: do not forget the auth constraint" in text
+
+
+def test_native_pack_accepts_dict_payloads():
+    from clis.native import local_stage, native_available, plan_microcompact
+
+    if not native_available():
+        pytest.skip("native module required")
+    payload = [
+        {
+            "role": "tool",
+            "content": "row\n" * 800,
+            "name": "grep",
+            "stub": False,
+            "path": "a.py",
+            "success": True,
+        }
+    ]
+    planned = plan_microcompact(payload, 100, 3, 50)
+    assert planned is not None
+    assert planned[0]["tool_name"] == "grep"
+    stage = local_stage(payload, "keep the task", 6, 100, 3, 50)
+    assert stage is not None
+    assert stage["actions"]
+    assert stage["sequence"]
 
 
 def test_microcompact_stubs_old_tools_and_keeps_users(tmp_path: Path):
