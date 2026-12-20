@@ -38,6 +38,13 @@ def run_print(
         click.echo("Error: Configuration not found. Please run 'clis init' first.", err=True)
         return 1
 
+    try:
+        from clis.agent.runtime_manager import begin_runtime_preload
+
+        begin_runtime_preload(config_manager.load_llm_config())
+    except (ValueError, OSError):
+        pass
+
     session_manager = SessionManager()
     session = session_manager.create()
     agent = SessionAgent(
@@ -70,6 +77,9 @@ def run_print(
                 click.echo(event.content, err=True)
                 return 130
             if event.type == "warning" and event.content:
+                click.echo(event.content, err=True)
+                continue
+            if event.type == "status" and event.content and event.meta.get("phase") == "loading":
                 click.echo(event.content, err=True)
                 continue
             if not verbose:
