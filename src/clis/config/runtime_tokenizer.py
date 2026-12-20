@@ -130,7 +130,7 @@ def _model_path(
     headers: dict[str, str],
     config: LLMConfig,
 ) -> Path | None:
-    if provider in ("strata", "unsloth"):
+    if provider in ("strata", "unsloth", "llamacpp"):
         props = _get_json(origin.rstrip("/") + "/props", headers)
         raw = ""
         if isinstance(props, dict):
