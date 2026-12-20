@@ -116,6 +116,10 @@ class SlashSelector(Vertical):
         self._view_title = ""
         self._view_body = ""
         self._note = ""
+        self._choice_rows: list[SlashCompletion] = []
+        self._choice_title = ""
+        self._choice_question = ""
+        self.choice_kind = ""
 
     def compose(self) -> ComposeResult:
         yield Static("", id="selector-title")
@@ -176,6 +180,8 @@ class SlashSelector(Vertical):
         self._view_title = ""
         self._view_body = ""
         self._note = ""
+        self._choice_rows = []
+        self.choice_kind = ""
         self._draft = text
         self.add_class("-open")
         self.remove_class("-view")
@@ -190,6 +196,8 @@ class SlashSelector(Vertical):
         self._custom = False
         self._view_body = ""
         self._note = ""
+        self._choice_rows = []
+        self.choice_kind = ""
         self.remove_class("-open")
         self.remove_class("-view")
         self.post_message(self.LiveChanged("", visible=False))
@@ -205,6 +213,34 @@ class SlashSelector(Vertical):
             setattr(self._slash_ctx, key, value)
         if self._open and not self._view_body:
             self._refresh(reset_index=False)
+
+    def open_choices(
+        self,
+        title: str,
+        question: str,
+        rows: list[SlashCompletion],
+        *,
+        kind: str,
+    ) -> None:
+        """Show a fixed choice list that is not a slash command."""
+        self._open = True
+        self._custom = False
+        self._view_title = ""
+        self._view_body = ""
+        self._note = ""
+        self._choice_title = title
+        self._choice_question = question
+        self._choice_rows = list(rows)
+        self.choice_kind = kind
+        self._draft = ""
+        self._matches = list(rows)
+        self._index = 0
+        self._missing = False
+        self._menu = SlashMenu(title=title, question=question)
+        self.add_class("-open")
+        self.remove_class("-view")
+        self._paint()
+        self.focus()
 
     def show_view(self, title: str, body: str) -> None:
         """Keep the selector open and show a command result."""
@@ -263,6 +299,19 @@ class SlashSelector(Vertical):
                 self.close()
                 event.stop()
             return
+        if self.choice_kind:
+            character = event.character
+            if character and character.isprintable() and event.key not in ("enter", "tab"):
+                self._draft += character
+                needle = self._draft.lower()
+                self._matches = [
+                    row for row in self._choice_rows if needle in row.label.lower() or needle in row.text.lower()
+                ]
+                self._index = 0
+                self._paint()
+                event.stop()
+                event.prevent_default()
+            return
         character = event.character
         if character and character.isprintable() and event.key not in ("enter", "tab"):
             self._type(character)
@@ -274,6 +323,9 @@ class SlashSelector(Vertical):
         if not self._open:
             return
         if self._view_body:
+            self.close()
+            return
+        if self.choice_kind:
             self.close()
             return
         if self._custom:
@@ -354,6 +406,12 @@ class SlashSelector(Vertical):
     def _activate(self) -> None:
         if self._view_body:
             return
+        if self.choice_kind:
+            if not self._matches:
+                return
+            row = self._matches[self._index]
+            self.post_message(self.Ran(row.text, pick=self.choice_kind == "mention"))
+            return
         if self._custom:
             value = self._custom_value.strip()
             if not value:
@@ -411,6 +469,15 @@ class SlashSelector(Vertical):
         previous_index = self._index
         if not reset_index and self._matches:
             previous_name = self._matches[min(self._index, len(self._matches) - 1)].name
+        if self.choice_kind:
+            self._menu = SlashMenu(
+                title=self._choice_title,
+                question=self._choice_question,
+            )
+            if not self._draft:
+                self._matches = list(self._choice_rows)
+            self._paint()
+            return
         if self._custom:
             base = search_slash(self._custom_prefix or self._draft, self._slash_ctx)
             self._menu = SlashMenu(
@@ -457,6 +524,8 @@ class SlashSelector(Vertical):
         title.update(header)
         if self._custom:
             draft.update(f"{self._custom_prefix}{self._custom_value}")
+        elif self.choice_kind:
+            draft.update(self._draft)
         else:
             draft.update(self._draft)
         rendered: list[str] = []
