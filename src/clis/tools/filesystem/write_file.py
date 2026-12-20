@@ -2,10 +2,10 @@
 Write file tool - write or append content to files.
 """
 
-from pathlib import Path
 from typing import Any, Dict
 
 from clis.tools.base import Tool, ToolResult
+from clis.tools.workspace import resolve_path
 from clis.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -63,7 +63,7 @@ class WriteFileTool(Tool):
     def execute(self, path: str, content: str, mode: str = "write") -> ToolResult:
         """Execute write file."""
         try:
-            path_obj = Path(path)
+            path_obj = resolve_path(path)
             
             # Create parent directories
             path_obj.parent.mkdir(parents=True, exist_ok=True)
