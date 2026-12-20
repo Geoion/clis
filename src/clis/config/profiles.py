@@ -1,7 +1,7 @@
 """Sampling and window profile for local Qwen4-class runtimes.
 
-Ollama, Strata, and Unsloth are the only providers. Sampling values stored
-on the config are what the next request sends.
+Ollama, Strata, Unsloth, and llama.cpp are the local providers. Sampling
+values stored on the config are what the next request sends.
 """
 
 from __future__ import annotations
@@ -16,12 +16,20 @@ from clis.config.context_budget import (
 )
 from clis.config.models import LLMConfig
 
-LOCAL_PROVIDERS = ("ollama", "strata", "unsloth")
+LOCAL_PROVIDERS = ("ollama", "strata", "unsloth", "llamacpp")
 
 DEFAULT_BASE_URLS = {
     "ollama": "http://127.0.0.1:11434",
     "strata": "http://127.0.0.1:8080/v1",
     "unsloth": "http://127.0.0.1:8000/v1",
+    "llamacpp": "http://127.0.0.1:9931/v1",
+}
+
+DEFAULT_PORTS = {
+    "ollama": 11434,
+    "strata": 8080,
+    "unsloth": 8000,
+    "llamacpp": 9931,
 }
 
 # Qwen4 thinking-mode card. Shared by Ollama, Strata, and Unsloth.
@@ -54,9 +62,9 @@ def cloud_provider_message(provider: str) -> str:
     """Explain a refused provider without changing the config file."""
     return (
         f"Provider {provider!r} is not a local runtime. "
-        "CLIS only runs ollama, strata, and unsloth. "
+        "CLIS only runs ollama, strata, unsloth, and llamacpp. "
         "The config file was not changed. "
-        "Switch with /runtime ollama|strata|unsloth or edit llm.yaml."
+        "Switch with /runtime ollama|strata|unsloth|llamacpp or edit llm.yaml."
     )
 
 
