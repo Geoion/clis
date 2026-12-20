@@ -7,6 +7,7 @@ use context::{CompactStep, MicroMessage};
 
 mod context;
 mod search;
+mod tokenizer;
 mod walk;
 
 /// Read one field from a dict or from an object attribute.
@@ -239,6 +240,36 @@ fn zero_call_compact<'py>(
 }
 
 #[pyfunction]
+fn clear_walk_cache() {
+    walk::clear_walk_cache();
+}
+
+#[pyfunction]
+fn walk_cache_hits() -> u64 {
+    walk::walk_cache_hits()
+}
+
+#[pyfunction]
+fn load_tokenizer(path: &str) -> PyResult<()> {
+    tokenizer::load_tokenizer(path).map_err(pyo3::exceptions::PyValueError::new_err)
+}
+
+#[pyfunction]
+fn clear_tokenizer() {
+    tokenizer::clear_tokenizer();
+}
+
+#[pyfunction]
+fn tokenizer_loaded() -> bool {
+    tokenizer::tokenizer_loaded()
+}
+
+#[pyfunction]
+fn count_tokens(text: &str) -> PyResult<usize> {
+    tokenizer::count_tokens(text).map_err(pyo3::exceptions::PyValueError::new_err)
+}
+
+#[pyfunction]
 fn local_stage<'py>(
     py: Python<'py>,
     messages: Vec<MicroIn>,
@@ -269,5 +300,11 @@ fn clis_native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(plan_microcompact, module)?)?;
     module.add_function(wrap_pyfunction!(zero_call_compact, module)?)?;
     module.add_function(wrap_pyfunction!(local_stage, module)?)?;
+    module.add_function(wrap_pyfunction!(clear_walk_cache, module)?)?;
+    module.add_function(wrap_pyfunction!(walk_cache_hits, module)?)?;
+    module.add_function(wrap_pyfunction!(load_tokenizer, module)?)?;
+    module.add_function(wrap_pyfunction!(clear_tokenizer, module)?)?;
+    module.add_function(wrap_pyfunction!(tokenizer_loaded, module)?)?;
+    module.add_function(wrap_pyfunction!(count_tokens, module)?)?;
     Ok(())
 }
