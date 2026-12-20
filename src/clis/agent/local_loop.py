@@ -1,4 +1,4 @@
-"""Native tool loop for Ollama, Strata, and Unsloth.
+"""Native tool loop for Ollama, Strata, Unsloth, and llama.cpp.
 
 The system prompt stays short and fixed for the whole turn. Tool schemas are
 a small candidate set, not the full catalog. Thinking traces stay in the
@@ -10,13 +10,32 @@ from __future__ import annotations
 
 import json
 import logging
+import queue
+import re
+import threading
 import time
-from typing import Any, Dict, Generator, List, Optional
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any, Callable, Dict, Generator, List, Optional
 
 from clis.agent.context_pack import (
     ArtifactStore,
+    PackReport,
+    estimate_messages,
     prepare_conversation,
     titled_tool_block,
+)
+from clis.agent.permissions import (
+    PermissionGate,
+    needs_confirmation,
+    permission_prompt,
+    plan_blocks,
+)
+from clis.agent.prefill_progress import (
+    POLL_SECONDS,
+    format_occupancy,
+    format_wait_status,
+    poll_strata_progress,
 )
 from clis.agent.providers.chat_types import ChatMessage, ChatResult, ToolCall
 from clis.agent.providers.factory import build_local_provider
@@ -41,6 +60,7 @@ from clis.config.profiles import (
 from clis.session.models import Session
 from clis.skills import note_for_query
 from clis.tools.base import Tool, ToolExecutor
+from clis.tools.workspace import bind_workspace, clear_workspace
 from clis.utils.platform import get_clis_dir, get_platform, get_shell
 from clis.utils.timing import enabled as timing_enabled
 from clis.utils.timing import format_turn
@@ -65,8 +85,19 @@ _SETTLE_STEER = (
     "Step budget is nearly used. Stop exploring. Reply with what changed and what is still open. "
     "Call a tool only to verify one command."
 )
+_INSTRUCTION_CHARS = 4000
+_INSTRUCTION_FILES = ("AGENTS.md", "CLAUDE.md", ".cursorrules")
+_MENTION = re.compile(r"(?:^|\s)@([^\s]+)")
 
-_CORE = ("read_file", "grep", "edit_file", "write_file", "list_files", "execute_command")
+_CORE = (
+    "read_file",
+    "grep",
+    "edit_file",
+    "write_file",
+    "list_files",
+    "execute_command",
+    "todo_write",
+)
 # Parameters published to the model. Extra fields stay on the tool, but they
 # are duplicates of these or only inflate the schema.
 _PUBLISHED = {
@@ -75,7 +106,8 @@ _PUBLISHED = {
     "edit_file": ("path", "old_content", "new_content"),
     "write_file": ("path", "content", "mode"),
     "list_files": ("path", "pattern", "recursive"),
-    "execute_command": ("command", "working_directory"),
+    "execute_command": ("command", "working_directory", "timeout"),
+    "todo_write": ("items",),
 }
 _READONLY_TOOLS = frozenset(
     {
@@ -87,6 +119,7 @@ _READONLY_TOOLS = frozenset(
         "search_files",
     }
 )
+_PARALLEL_READONLY = frozenset({"read_file", "grep", "list_files"})
 
 
 def select_tools(tools: List[Tool], query: str) -> List[Tool]:
@@ -217,8 +250,17 @@ def _chat(
     tools: Optional[List[dict]],
     effort: str,
     max_tokens: Optional[int] = None,
+    stop: Optional[Callable[[], bool]] = None,
 ) -> ChatResult:
-    """One model call. The message list is sent as packed, traces included."""
+    """One model call. Prefer the cancellable stream when a stop flag exists."""
+    if stop is not None:
+        result = None
+        for piece in _open_stream(provider, messages, tools, effort, stop, max_tokens):
+            if piece.result is not None:
+                result = piece.result
+        if stop():
+            return ChatResult(content="", reasoning="")
+        return result or ChatResult(content="", reasoning="")
     if isinstance(provider, LocalOpenAIProvider):
         return provider.chat(
             messages,
@@ -346,15 +388,60 @@ def _with_notes(
     return _attach_skill_note(noted, user_query, _memory_note(memory))
 
 
-def _system_prompt() -> str:
+def load_project_instructions(cwd: str) -> str:
+    """Read workspace instruction files, capped so the prefix stays small."""
+    root = Path(cwd or ".")
+    chunks: List[str] = []
+    used = 0
+    for name in _INSTRUCTION_FILES:
+        path = root / name
+        if not path.is_file():
+            continue
+        try:
+            text = path.read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if not text:
+            continue
+        room = _INSTRUCTION_CHARS - used
+        if room <= 0:
+            break
+        if len(text) > room:
+            text = text[:room].rstrip()
+        chunks.append(f"{name}:\n{text}")
+        used += len(text)
+    return "\n\n".join(chunks)
+
+
+def extract_mentions(query: str) -> List[str]:
+    """Return ``@path`` mentions from a user message."""
+    found: List[str] = []
+    for match in _MENTION.finditer(query or ""):
+        path = match.group(1).rstrip(".,;:)")
+        if path and path not in found:
+            found.append(path)
+    return found
+
+
+def _system_prompt(instructions: str = "", *, plan_mode: bool = False) -> str:
     """Fixed prefix. Workspace memory is attached to the user message instead."""
-    return (
-        f"You are a coding agent on {get_platform()} using {get_shell()}.\n"
-        "Use the provided tools to inspect and edit the workspace. "
-        "Do not invent tool results. Inspect, then change, then verify. "
-        "A written plan is not finished work. When the task is finished, reply with a "
-        "short summary and do not call a tool."
-    )
+    if plan_mode:
+        body = (
+            "Plan mode is on. Inspect the workspace and write a plan. "
+            "Do not edit files or run commands that change state. "
+            "When the plan is ready, reply with the plan and do not call a write tool."
+        )
+    else:
+        body = (
+            "Use the provided tools to inspect and edit the workspace. "
+            "Do not invent tool results. Inspect, then change, then verify. "
+            "A written plan is not finished work. When the task is finished, reply with a "
+            "short summary and do not call a tool."
+        )
+    text = f"You are a coding agent on {get_platform()} using {get_shell()}.\n{body}"
+    if instructions:
+        text += "\n\nWorkspace instructions:\n" + instructions
+    return text
 
 
 _CUTOFF_STEER = (
@@ -393,6 +480,15 @@ def _note_tool(memory: WorkingMemory, name: str, arguments: dict) -> None:
     memory.increment_tool(name)
 
 
+def _retryable(exc: Exception) -> bool:
+    text = str(exc).lower()
+    if "cannot connect" in text or "connection" in text:
+        return True
+    if "500" in text or "502" in text or "503" in text or "504" in text:
+        return True
+    return False
+
+
 class LocalToolLoop:
     """One user turn against a local runtime."""
 
@@ -401,11 +497,18 @@ class LocalToolLoop:
         config_manager: ConfigManager,
         tools: List[Tool],
         memory: Optional[WorkingMemory] = None,
+        *,
+        auto_approve: bool = True,
+        permission_gate: Optional[PermissionGate] = None,
+        followups: Optional[queue.Queue] = None,
     ):
         self.config_manager = config_manager
         self.tools = tools
         self.memory = memory if memory is not None else WorkingMemory()
         self.executor = ToolExecutor(tools)
+        self.auto_approve = auto_approve
+        self.permission_gate = permission_gate or PermissionGate()
+        self.followups = followups if followups is not None else queue.Queue()
 
     def run(
         self,
@@ -415,6 +518,7 @@ class LocalToolLoop:
         sessions_dir,
     ) -> Generator[AgentEvent, None, None]:
         config = self.config_manager.load_llm_config()
+        from clis.agent.runtime_ctl import probe_running_window
         from clis.config.runtime_tokenizer import bind_runtime
 
         bind_runtime(config)
@@ -423,7 +527,9 @@ class LocalToolLoop:
         probed = None
         if isinstance(provider, LocalOpenAIProvider):
             probed = provider.probe_window()
-        actual = desired if config.provider == "ollama" else resolve_actual_window(config, probed)
+        else:
+            probed = probe_running_window(config)
+        actual = resolve_actual_window(config, probed)
         if probed and probed < desired:
             yield AgentEvent(
                 type="warning",
@@ -442,13 +548,30 @@ class LocalToolLoop:
             )
 
         store = ArtifactStore(sessions_dir, session.id)
-        system_text = _system_prompt()
+        bind_workspace(
+            session.cwd or "",
+            artifact_dir=store.directory,
+            cancelled=cancelled,
+        )
+        plan_mode = session.permission_mode == "plan"
+        instructions = load_project_instructions(session.cwd or "")
+        system_text = _system_prompt(instructions, plan_mode=plan_mode)
         task_text = _task_text(session, user_query)
         schemas = [tool_schema(tool) for tool in select_tools(self.tools, user_query)]
         calls = TurnCallCache()
         guard = TurnSteer()
         pending: Optional[tuple] = None
         configured = config.model.reasoning_effort or "high"
+        notices_seen = set()
+        todo_tool = next((tool for tool in self.tools if tool.name == "todo_write"), None)
+        if todo_tool is not None:
+            todo_tool.items = list(session.todos or [])
+
+            def _save_todos(items: List[dict]) -> None:
+                session.todos = list(items)
+                _update_task_steps(session, items)
+
+            todo_tool.on_change = _save_todos
 
         def summarize(prompt: str) -> str:
             result = _chat(
@@ -460,14 +583,35 @@ class LocalToolLoop:
                 tools=None,
                 effort="none",
                 max_tokens=SUMMARY_MAX_TOKENS,
+                stop=cancelled,
             )
             return result.content or result.reasoning
 
         clock = {"pack_ms": 0.0, "model_ms": 0.0, "tool_ms": 0.0}
         tool_spans: List[Dict[str, Any]] = []
+        occupancy = {"packed": 0, "window": actual}
+
+        def status_event(phase: str, **extra: Any) -> AgentEvent:
+            text = format_wait_status(
+                phase=phase,
+                packed_tokens=int(extra.get("packed_tokens", occupancy["packed"])),
+                window=int(extra.get("window", occupancy["window"])),
+                elapsed_s=float(extra.get("elapsed_s") or 0.0),
+                prompt_read=extra.get("prompt_read"),
+                prompt_total=extra.get("prompt_total"),
+                tool=str(extra.get("tool") or ""),
+            )
+            meta = {
+                "phase": phase,
+                "packed_tokens": occupancy["packed"],
+                "window": occupancy["window"],
+            }
+            meta.update(extra)
+            return AgentEvent(type="status", content=text, meta=meta)
 
         def pack():
             started = time.perf_counter()
+            report = PackReport()
             try:
                 try:
                     packed = prepare_conversation(
@@ -476,21 +620,30 @@ class LocalToolLoop:
                         task_text,
                         store,
                         summarize=summarize,
+                        report=report,
                     )
                 except Exception as exc:
                     logger.warning("Summary compaction failed, keeping the zero-call form: %s", exc)
+                    report = PackReport()
                     packed = prepare_conversation(
                         session.messages,
                         actual,
                         task_text,
                         store,
                         summarize=None,
+                        report=report,
                     )
                 session.adopt_active_path()
                 messages = [ChatMessage(role="system", content=system_text)] + [
                     message for message in packed if message.role != "system"
                 ]
-                return _with_notes(messages, user_query, self.memory)
+                noted = _with_notes(messages, user_query, self.memory)
+                mentions = extract_mentions(user_query)
+                if mentions:
+                    note = "Mentioned files:\n" + "\n".join(mentions)
+                    noted = _attach_skill_note(noted, user_query, note)
+                occupancy["packed"] = estimate_messages(noted)
+                return noted, report
             finally:
                 clock["pack_ms"] += (time.perf_counter() - started) * 1000.0
 
@@ -506,228 +659,507 @@ class LocalToolLoop:
                 }
             return AgentEvent(type="done", content=content, meta=meta)
 
-        conversation = pack()
-        limit = compact_threshold(actual)
-        final = ""
-        reported_prefill = False
-
-        for step in range(MAX_ITERATIONS):
-            if cancelled():
-                yield AgentEvent(type="cancelled", content="Turn cancelled")
-                return
-            if pending is None:
-                pending = guard.settle(step)
-            if pending is not None:
-                steer_text, notice = pending
-                pending = None
-                conversation.append(ChatMessage(role="user", content=steer_text))
-                session.add_message("user", steer_text, meta={"steer": True})
-                yield AgentEvent(type="warning", content=notice)
-            streamed_thinking = False
-            result = None
-            effort = step_reasoning_effort(configured, step)
-            model_started = time.perf_counter()
-            for piece in _open_stream(
-                provider,
-                conversation,
-                schemas,
-                effort,
-                cancelled,
-                step_max_tokens(configured, step),
-            ):
-                if piece.result is not None:
-                    result = piece.result
+        def emit_notices(report: PackReport) -> Generator[AgentEvent, None, None]:
+            for note in report.notices():
+                key = note.split(" ", 1)[0] + note[-12:]
+                if "Shortened" in note:
+                    key = "micro"
+                elif "Compacted older" in note:
+                    key = "zero"
+                elif "Rewrote older" in note:
+                    key = "full"
+                if key in notices_seen:
                     continue
-                if piece.reasoning:
-                    streamed_thinking = True
-                    yield AgentEvent(
-                        type="thinking",
-                        content=piece.reasoning,
-                        meta={"stream": "delta"},
+                notices_seen.add(key)
+                yield AgentEvent(type="notice", content=note)
+
+        try:
+            yield status_event("packing")
+            conversation, report = pack()
+            yield from emit_notices(report)
+            yield status_event("reading")
+            limit = compact_threshold(actual)
+            final = ""
+            reported_prefill = False
+
+            for step in range(MAX_ITERATIONS):
+                if cancelled():
+                    yield AgentEvent(type="cancelled", content="Turn cancelled")
+                    return
+                if pending is None:
+                    pending = guard.settle(step)
+                if pending is not None:
+                    steer_text, notice = pending
+                    pending = None
+                    conversation.append(ChatMessage(role="user", content=steer_text))
+                    session.add_message("user", steer_text, meta={"steer": True})
+                    yield AgentEvent(type="warning", content=notice)
+                streamed_thinking = False
+                result = None
+                effort = step_reasoning_effort(configured, step)
+                model_started = time.perf_counter()
+                yield status_event("reading")
+                for event in self._stream_step(
+                    provider,
+                    conversation,
+                    schemas,
+                    effort,
+                    cancelled,
+                    step_max_tokens(configured, step),
+                    config,
+                    occupancy,
+                    model_started,
+                ):
+                    if event.type == "result":
+                        result = event.meta.get("result")
+                        streamed_thinking = bool(event.meta.get("streamed_thinking"))
+                        continue
+                    if event.type == "thinking" and event.meta.get("stream") == "delta":
+                        streamed_thinking = True
+                    yield event
+                clock["model_ms"] += (time.perf_counter() - model_started) * 1000.0
+                if cancelled():
+                    yield AgentEvent(type="cancelled", content="Turn cancelled")
+                    return
+                if result is None:
+                    yield AgentEvent(type="error", content="The model returned an empty stream.")
+                    return
+                if result.prompt_tokens and not reported_prefill:
+                    reported_prefill = True
+                    logger.info(
+                        "prefill tokens=%s duration_ms=%s window=%s prefill_tok_s=%s decode_tok_s=%s",
+                        result.prompt_tokens,
+                        result.eval_duration_ms,
+                        actual,
+                        result.prefill_per_second,
+                        result.decode_per_second,
                     )
-                if piece.content:
+                rate = format_token_rate(result)
+                occupancy["packed"] = estimate_messages(conversation)
+                if rate:
                     yield AgentEvent(
-                        type="text",
-                        content=piece.content,
-                        meta={"stream": "delta"},
+                        type="stats",
+                        content=rate,
+                        meta={
+                            "prompt_tokens": result.prompt_tokens,
+                            "completion_tokens": result.completion_tokens,
+                            "prefill_per_second": result.prefill_per_second,
+                            "decode_per_second": result.decode_per_second,
+                            "window": actual,
+                            "packed_tokens": occupancy["packed"],
+                            "occupancy": format_occupancy(occupancy["packed"], actual),
+                        },
                     )
-                if piece.seal:
-                    yield AgentEvent(type="stream", meta={"stream": "seal"})
-            clock["model_ms"] += (time.perf_counter() - model_started) * 1000.0
-            if cancelled():
-                yield AgentEvent(type="cancelled", content="Turn cancelled")
-                return
-            if result is None:
-                yield AgentEvent(type="error", content="The model returned an empty stream.")
-                return
-            if result.prompt_tokens and not reported_prefill:
-                reported_prefill = True
-                logger.info(
-                    "prefill tokens=%s duration_ms=%s window=%s prefill_tok_s=%s decode_tok_s=%s",
-                    result.prompt_tokens,
-                    result.eval_duration_ms,
-                    actual,
-                    result.prefill_per_second,
-                    result.decode_per_second,
+                else:
+                    yield status_event("reading")
+                answer = (result.content or "").strip()
+                thought = (result.reasoning or "").strip()
+                if thought and thought != answer and not streamed_thinking:
+                    yield AgentEvent(type="thinking", content=result.reasoning)
+
+                assistant = ChatMessage(
+                    role="assistant",
+                    content=result.content or "",
+                    tool_calls=result.tool_calls,
+                    reasoning=result.reasoning,
                 )
-            rate = format_token_rate(result)
-            if rate:
-                yield AgentEvent(
-                    type="stats",
-                    content=rate,
+                conversation.append(assistant)
+                session.add_message(
+                    "assistant",
+                    result.content or "",
                     meta={
-                        "prompt_tokens": result.prompt_tokens,
-                        "completion_tokens": result.completion_tokens,
-                        "prefill_per_second": result.prefill_per_second,
-                        "decode_per_second": result.decode_per_second,
-                        "window": actual,
+                        "reasoning": result.reasoning,
+                        "tool_calls": [
+                            {"id": call.id, "name": call.name, "arguments": call.arguments}
+                            for call in result.tool_calls
+                        ],
                     },
                 )
-            answer = (result.content or "").strip()
-            thought = (result.reasoning or "").strip()
-            if thought and thought != answer and not streamed_thinking:
-                yield AgentEvent(type="thinking", content=result.reasoning)
 
-            assistant = ChatMessage(
-                role="assistant",
-                content=result.content or "",
-                tool_calls=result.tool_calls,
-                reasoning=result.reasoning,
-            )
-            conversation.append(assistant)
-            session.add_message(
-                "assistant",
-                result.content or "",
-                meta={
-                    "reasoning": result.reasoning,
-                    "tool_calls": [
-                        {"id": call.id, "name": call.name, "arguments": call.arguments}
-                        for call in result.tool_calls
-                    ],
-                },
-            )
+                if not result.tool_calls:
+                    reminder = guard.stop_steer()
+                    if reminder is not None:
+                        pending = reminder
+                        continue
+                    follow = _drain_followups(self.followups)
+                    if follow:
+                        for text in follow:
+                            conversation.append(ChatMessage(role="user", content=text))
+                            session.add_message("user", text)
+                            yield AgentEvent(type="text", content=text, meta={"role": "user"})
+                        continue
+                    final = result.content or result.reasoning or "Task finished."
+                    yield _done(final)
+                    return
 
-            if not result.tool_calls:
-                reminder = guard.stop_steer()
-                if reminder is not None:
-                    pending = reminder
+                batch = [
+                    (call.name, call.arguments if isinstance(call.arguments, dict) else {})
+                    for call in result.tool_calls
+                ]
+                blocked = _cutoff_steer(result) or guard.before_batch(batch)
+                if blocked is not None:
+                    pending = blocked
+                    for call in result.tool_calls:
+                        if cancelled():
+                            yield AgentEvent(type="cancelled", content="Turn cancelled")
+                            return
+                        yield AgentEvent(
+                            type="tool_start",
+                            content=f"Calling {call.name}",
+                            meta={"tool": call.name, "params": call.arguments},
+                        )
+                        yield AgentEvent(
+                            type="tool_result",
+                            content=blocked[0],
+                            meta={"tool": call.name, "success": False},
+                        )
+                        tool_message = ChatMessage(
+                            role="tool",
+                            content=blocked[0],
+                            name=call.name,
+                            tool_call_id=call.id,
+                        )
+                        conversation.append(tool_message)
+                        session.add_message(
+                            "tool",
+                            blocked[0],
+                            meta={"tool": call.name, "tool_call_id": call.id, "success": False},
+                        )
                     continue
-                final = result.content or result.reasoning or "Task finished."
-                yield _done(final)
-                return
 
-            batch = [
-                (call.name, call.arguments if isinstance(call.arguments, dict) else {})
-                for call in result.tool_calls
-            ]
-            blocked = _cutoff_steer(result) or guard.before_batch(batch)
-            if blocked is not None:
-                pending = blocked
+                failed = False
+                prepared = []
                 for call in result.tool_calls:
                     if cancelled():
                         yield AgentEvent(type="cancelled", content="Turn cancelled")
                         return
+                    arguments = call.arguments if isinstance(call.arguments, dict) else {}
+                    preview = _preview_change(self.executor, call.name, arguments)
                     yield AgentEvent(
                         type="tool_start",
                         content=f"Calling {call.name}",
-                        meta={"tool": call.name, "params": call.arguments},
+                        meta={"tool": call.name, "params": call.arguments, "preview": preview},
                     )
+                    allowed, reason = yield from self._authorize(
+                        session, call.name, arguments, preview, cancelled
+                    )
+                    prepared.append((call, arguments, allowed, reason, preview))
+
+                ran = self._run_prepared(prepared, calls, cancelled)
+                for call, arguments, allowed, reason, preview in prepared:
+                    if cancelled() and not allowed:
+                        yield AgentEvent(type="cancelled", content="Turn cancelled")
+                        return
+                    if not allowed:
+                        output, success = reason, False
+                    else:
+                        hint = calls.repeat_hint(call.name, arguments, self.memory)
+                        if hint is not None:
+                            output, success = hint, True
+                        else:
+                            output, success, elapsed = ran.get(id(call), ("tool failed", False, 0.0))
+                            clock["tool_ms"] += elapsed
+                            tool_spans.append({"name": call.name, "ms": elapsed})
+                            calls.note(call.name, arguments, self.memory, changed=success)
+                    path = str(arguments.get("path") or arguments.get("file") or "")
+                    stored = output
+                    artifact_id = ""
+                    quality_chars = QUALITY_TOOL_TOKENS * CHARS_PER_TOKEN
+                    if len(output) > quality_chars:
+                        artifact_id = store.spill(output)
+                        stored = titled_tool_block(
+                            call.name,
+                            output,
+                            artifact_id=artifact_id,
+                            success=success,
+                            path=path,
+                            max_chars=quality_chars,
+                        )
+                    elif path or not success:
+                        stored = titled_tool_block(
+                            call.name,
+                            output,
+                            success=success,
+                            path=path,
+                            max_chars=quality_chars,
+                        )
                     yield AgentEvent(
                         type="tool_result",
-                        content=blocked[0],
-                        meta={"tool": call.name, "success": False},
+                        content=stored[:4000],
+                        meta={"tool": call.name, "success": success, "artifact_id": artifact_id},
                     )
                     tool_message = ChatMessage(
                         role="tool",
-                        content=blocked[0],
+                        content=stored,
                         name=call.name,
                         tool_call_id=call.id,
                     )
                     conversation.append(tool_message)
-                    session.add_message(
-                        "tool",
-                        blocked[0],
-                        meta={"tool": call.name, "tool_call_id": call.id, "success": False},
-                    )
+                    meta = {
+                        "tool": call.name,
+                        "tool_call_id": call.id,
+                        "success": success,
+                    }
+                    if path:
+                        meta["path"] = path
+                    if artifact_id:
+                        meta["artifact_id"] = artifact_id
+                        meta["original_chars"] = len(output)
+                        meta["capped"] = True
+                    session.add_message("tool", stored, meta=meta)
+                    failed = failed or not success
+                guard.after_batch(batch, failed=failed)
+
+                follow = _drain_followups(self.followups)
+                for text in follow:
+                    conversation.append(ChatMessage(role="user", content=text))
+                    session.add_message("user", text)
+                    yield AgentEvent(type="text", content=text, meta={"role": "user"})
+
+                if estimate_messages(conversation) > limit:
+                    yield status_event("compacting")
+                    conversation, report = pack()
+                    yield from emit_notices(report)
+
+            leftover = _drain_followups(self.followups)
+            if leftover:
+                yield AgentEvent(
+                    type="warning",
+                    content="Dropped a follow-up because the step cap was reached.",
+                )
+            yield AgentEvent(type="warning", content="Stopped at the step cap.")
+            yield _done(final or "Stopped at the step cap.")
+        finally:
+            clear_workspace()
+
+    def _stream_step(
+        self,
+        provider,
+        conversation,
+        schemas,
+        effort,
+        cancelled,
+        max_tokens,
+        config,
+        occupancy,
+        started,
+    ) -> Generator[AgentEvent, None, None]:
+        retry = config.retry
+        attempts = retry.max_attempts if retry.enabled else 1
+        delay = max(0, int(retry.delay or 0))
+        last_error: Optional[Exception] = None
+        for attempt in range(max(1, attempts)):
+            if cancelled():
+                return
+            try:
+                yield from self._stream_once(
+                    provider,
+                    conversation,
+                    schemas,
+                    effort,
+                    cancelled,
+                    max_tokens,
+                    config,
+                    occupancy,
+                    started,
+                )
+                return
+            except Exception as exc:
+                last_error = exc
+                if cancelled() or not _retryable(exc) or attempt + 1 >= attempts:
+                    raise
+                logger.warning("Model call failed, retrying: %s", exc)
+                deadline = time.monotonic() + delay
+                while time.monotonic() < deadline:
+                    if cancelled():
+                        return
+                    time.sleep(min(0.1, max(0.0, deadline - time.monotonic())))
+        if last_error is not None:
+            raise last_error
+
+    def _stream_once(
+        self,
+        provider,
+        conversation,
+        schemas,
+        effort,
+        cancelled,
+        max_tokens,
+        config,
+        occupancy,
+        started,
+    ) -> Generator[AgentEvent, None, None]:
+        pending: queue.Queue = queue.Queue()
+
+        def reader() -> None:
+            try:
+                for piece in _open_stream(
+                    provider,
+                    conversation,
+                    schemas,
+                    effort,
+                    cancelled,
+                    max_tokens,
+                ):
+                    pending.put(("piece", piece))
+            except Exception as exc:  # noqa: BLE001
+                pending.put(("error", exc))
+            finally:
+                pending.put(("end", None))
+
+        worker = threading.Thread(target=reader, name="clis-model-stream", daemon=True)
+        worker.start()
+        saw_token = False
+        streamed_thinking = False
+        announced_phase = ""
+        result = None
+        headers = {}
+        if getattr(config.api, "key", None):
+            headers["Authorization"] = f"Bearer {config.api.key}"
+        while True:
+            if cancelled():
+                return
+            try:
+                kind, payload = pending.get(timeout=POLL_SECONDS)
+            except queue.Empty:
+                if not saw_token:
+                    extra: Dict[str, Any] = {
+                        "elapsed_s": time.perf_counter() - started,
+                        "packed_tokens": occupancy["packed"],
+                        "window": occupancy["window"],
+                    }
+                    if config.provider == "strata":
+                        progress = poll_strata_progress(config.api.base_url or "", headers)
+                        if "prompt_read" in progress:
+                            extra["prompt_read"] = progress["prompt_read"]
+                        if "prompt_total" in progress:
+                            extra["prompt_total"] = progress["prompt_total"]
+                    text = format_wait_status(phase="reading", **{
+                        "packed_tokens": extra["packed_tokens"],
+                        "window": extra["window"],
+                        "elapsed_s": extra["elapsed_s"],
+                        "prompt_read": extra.get("prompt_read"),
+                        "prompt_total": extra.get("prompt_total"),
+                    })
+                    yield AgentEvent(type="status", content=text, meta={"phase": "reading", **extra})
                 continue
-
-            failed = False
-            for call in result.tool_calls:
-                if cancelled():
-                    yield AgentEvent(type="cancelled", content="Turn cancelled")
-                    return
-                yield AgentEvent(
-                    type="tool_start",
-                    content=f"Calling {call.name}",
-                    meta={"tool": call.name, "params": call.arguments},
-                )
-                arguments = call.arguments if isinstance(call.arguments, dict) else {}
-                hint = calls.repeat_hint(call.name, arguments, self.memory)
-                if hint is not None:
-                    output, success = hint, True
-                else:
-                    tool_started = time.perf_counter()
-                    output, success = self._execute(call)
-                    elapsed = (time.perf_counter() - tool_started) * 1000.0
-                    clock["tool_ms"] += elapsed
-                    tool_spans.append({"name": call.name, "ms": elapsed})
-                    calls.note(call.name, arguments, self.memory, changed=success)
-                path = str(arguments.get("path") or arguments.get("file") or "")
-                stored = output
-                artifact_id = ""
-                quality_chars = QUALITY_TOOL_TOKENS * CHARS_PER_TOKEN
-                if len(output) > quality_chars:
-                    artifact_id = store.spill(output)
-                    stored = titled_tool_block(
-                        call.name,
-                        output,
-                        artifact_id=artifact_id,
-                        success=success,
-                        path=path,
-                        max_chars=quality_chars,
-                    )
-                elif path or not success:
-                    stored = titled_tool_block(
-                        call.name,
-                        output,
-                        success=success,
-                        path=path,
-                        max_chars=quality_chars,
+            if kind == "end":
+                break
+            if kind == "error":
+                raise payload
+            piece = payload
+            if piece.result is not None:
+                result = piece.result
+                continue
+            if piece.reasoning:
+                saw_token = True
+                streamed_thinking = True
+                if announced_phase != "thinking":
+                    announced_phase = "thinking"
+                    yield AgentEvent(
+                        type="status",
+                        content="thinking",
+                        meta={"phase": "thinking", "packed_tokens": occupancy["packed"], "window": occupancy["window"]},
                     )
                 yield AgentEvent(
-                    type="tool_result",
-                    content=stored[:4000],
-                    meta={"tool": call.name, "success": success, "artifact_id": artifact_id},
+                    type="thinking",
+                    content=piece.reasoning,
+                    meta={"stream": "delta"},
                 )
-                tool_message = ChatMessage(
-                    role="tool",
-                    content=stored,
-                    name=call.name,
-                    tool_call_id=call.id,
+            if piece.content:
+                saw_token = True
+                if announced_phase != "writing":
+                    announced_phase = "writing"
+                    yield AgentEvent(
+                        type="status",
+                        content="writing",
+                        meta={"phase": "writing", "packed_tokens": occupancy["packed"], "window": occupancy["window"]},
+                    )
+                yield AgentEvent(
+                    type="text",
+                    content=piece.content,
+                    meta={"stream": "delta"},
                 )
-                conversation.append(tool_message)
-                meta = {
-                    "tool": call.name,
-                    "tool_call_id": call.id,
-                    "success": success,
-                }
-                if path:
-                    meta["path"] = path
-                if artifact_id:
-                    meta["artifact_id"] = artifact_id
-                    meta["original_chars"] = len(output)
-                    meta["capped"] = True
-                session.add_message("tool", stored, meta=meta)
-                failed = failed or not success
-            guard.after_batch(batch, failed=failed)
+            if piece.seal:
+                yield AgentEvent(type="stream", meta={"stream": "seal"})
+        yield AgentEvent(
+            type="result",
+            meta={"result": result, "streamed_thinking": streamed_thinking},
+        )
 
-            from clis.agent.context_pack import estimate_messages
+    def _authorize(
+        self,
+        session: Session,
+        name: str,
+        arguments: dict,
+        preview: str,
+        cancelled,
+    ) -> Generator[AgentEvent, None, tuple]:
+        if plan_blocks(name, session.permission_mode):
+            return False, "Plan mode is on. Confirm the plan before editing or running commands."
+        if name == "execute_command":
+            blocked = _blacklist_hit(self.config_manager, str(arguments.get("command") or ""))
+            if blocked:
+                return False, blocked
+        if not needs_confirmation(
+            name,
+            session.permission_mode,
+            auto_approve=self.auto_approve,
+            session_allowed=self.permission_gate.session_allowed,
+        ):
+            return True, ""
+        self.permission_gate.reset_turn()
+        yield AgentEvent(
+            type="status",
+            content="confirm",
+            meta={"phase": "confirm"},
+        )
+        yield AgentEvent(
+            type="permission",
+            content=permission_prompt(name, arguments),
+            meta={"tool": name, "params": arguments, "preview": preview},
+        )
+        decision = self.permission_gate.wait(cancelled)
+        if decision == "allow_session":
+            self.permission_gate.session_allowed.add(name)
+            return True, ""
+        if decision == "allow_once":
+            return True, ""
+        return False, "The user refused this operation."
 
-            if estimate_messages(conversation) > limit:
-                conversation = pack()
+    def _run_prepared(self, prepared, calls: TurnCallCache, cancelled) -> Dict[int, tuple]:
+        runnable = []
+        for call, arguments, allowed, _reason, _preview in prepared:
+            if not allowed:
+                continue
+            if calls.repeat_hint(call.name, arguments, self.memory) is not None:
+                continue
+            runnable.append((call, arguments))
+        results: Dict[int, tuple] = {}
+        parallel = (
+            len(runnable) > 1
+            and all(call.name in _PARALLEL_READONLY for call, _arguments in runnable)
+        )
+        if parallel:
+            def one(item):
+                call, _arguments = item
+                started = time.perf_counter()
+                output, success = self._execute(call)
+                elapsed = (time.perf_counter() - started) * 1000.0
+                return id(call), (output, success, elapsed)
 
-        yield AgentEvent(type="warning", content="Stopped at the step cap.")
-        yield _done(final)
+            with ThreadPoolExecutor(max_workers=min(4, len(runnable))) as pool:
+                for key, value in pool.map(one, runnable):
+                    results[key] = value
+            return results
+        for call, _arguments in runnable:
+            if cancelled():
+                break
+            started = time.perf_counter()
+            output, success = self._execute(call)
+            elapsed = (time.perf_counter() - started) * 1000.0
+            results[id(call)] = (output, success, elapsed)
+        return results
 
     def _execute(self, call: ToolCall) -> tuple:
         arguments = call.arguments if isinstance(call.arguments, dict) else {}
@@ -743,3 +1175,68 @@ class LocalToolLoop:
 
     def _note(self, name: str, arguments: dict) -> None:
         _note_tool(self.memory, name, arguments)
+
+
+def _drain_followups(followups: queue.Queue) -> List[str]:
+    items: List[str] = []
+    while True:
+        try:
+            text = followups.get_nowait()
+        except queue.Empty:
+            break
+        if isinstance(text, str) and text.strip():
+            items.append(text.strip())
+    return items
+
+
+def _blacklist_hit(config_manager: ConfigManager, command: str) -> str:
+    if not command.strip():
+        return ""
+    try:
+        from clis.safety.blacklist import BlacklistChecker
+
+        blocked, pattern = BlacklistChecker(config_manager).check(command)
+    except Exception as exc:
+        logger.warning("Blacklist check failed: %s", exc)
+        return ""
+    if blocked:
+        return f"Command blocked by safety policy: {pattern}"
+    return ""
+
+
+def _preview_change(executor: ToolExecutor, name: str, arguments: dict) -> str:
+    """Build a diff preview without writing."""
+    try:
+        if name == "edit_file":
+            args = dict(arguments)
+            args["dry_run"] = True
+            result = executor.execute(name, args)
+            return result.output or result.error or ""
+        if name == "write_file":
+            from clis.tools.filesystem.edit_file import _compact_diff
+            from clis.tools.workspace import resolve_path
+
+            path = str(arguments.get("path") or "")
+            content = str(arguments.get("content") or "")
+            mode = str(arguments.get("mode") or "write")
+            target = resolve_path(path) if path else None
+            original = ""
+            if target is not None and target.is_file():
+                original = target.read_text(encoding="utf-8")
+            modified = original + content if mode == "append" else content
+            return _compact_diff(original, modified, path or "file")
+    except Exception as exc:
+        return f"Preview unavailable: {exc}"
+    return ""
+
+
+def _update_task_steps(session: Session, items: List[dict]) -> None:
+    from clis.agent.episodic_memory import EpisodicMemory
+
+    memory = EpisodicMemory(session.id, memory_dir=str(get_clis_dir() / "task_memory"))
+    if not memory.task_file.exists():
+        return
+    for item in items:
+        status = item.get("status") or "pending"
+        mapped = "done" if status == "done" else ("in_progress" if status == "in_progress" else "pending")
+        memory.update_step(str(item.get("content") or ""), mapped)
