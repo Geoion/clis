@@ -45,3 +45,20 @@ def compact_threshold(actual_window: int) -> int:
 
 def chars_for_tokens(tokens: int) -> int:
     return max(1, int(tokens) * CHARS_PER_TOKEN)
+
+
+def count_tokens(text: str, empty_floor: int = 1) -> int:
+    """Count tokens with the runtime tokenizer, or with characters.
+
+    ``empty_floor`` matches the previous character estimate: message bodies
+    counted at least one token, reasoning counted zero when empty.
+    """
+    from clis.config.runtime_tokenizer import runtime_count
+
+    counted = runtime_count(text)
+    if counted is not None:
+        return counted
+    counted = len(text) // CHARS_PER_TOKEN
+    if empty_floor:
+        return max(empty_floor, counted)
+    return counted
