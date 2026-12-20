@@ -24,9 +24,12 @@ def test_clis_app_constructs():
 def test_status_bar_update():
     bar = StatusBar()
     bar.update_status(model="test-model", session_id="abc", cwd="/tmp", state="idle")
+    rendered = str(bar.renderable)
     assert bar._model == "test-model"
-    assert bar._session_id == "abc"
     assert bar._state == "idle"
+    assert "session:" not in rendered
+    assert "CLIS" not in rendered
+    assert "test-model" in rendered
 
 
 def test_status_bar_keeps_turn_timing():
@@ -205,8 +208,11 @@ def test_collect_context_tags(tmp_path):
     )
     keys = {t.key for t in tags}
     assert "path" in keys
-    assert "env" in keys
-    assert "version" in keys
+    assert "model" in keys
+    assert "env" not in keys
+    assert "version" not in keys
+    assert "session" not in keys
+    assert "os" not in keys
     assert all(t.value for t in tags)
 
 
