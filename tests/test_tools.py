@@ -369,6 +369,208 @@ class TestGrepTool:
         assert "secret.txt" not in result.output
         assert "skip.py" not in result.output
 
+    def test_grep_fallback_skips_gitignored_and_hidden_files(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("CLIS_NATIVE", "0")
+        from clis.native import reset_native_cache
+
+        reset_native_cache()
+        root = tmp_path
+        (root / ".git").mkdir()
+        (root / ".gitignore").write_text("secret.txt\n", encoding="utf-8")
+        (root / "keep.py").write_text("needle\n", encoding="utf-8")
+        (root / "secret.txt").write_text("needle\n", encoding="utf-8")
+        hidden = root / ".hidden"
+        hidden.mkdir()
+        (hidden / "skip.py").write_text("needle\n", encoding="utf-8")
+        subprocess_init = __import__("subprocess").run
+        subprocess_init(["git", "init"], cwd=root, check=True, capture_output=True)
+
+        result = GrepTool().execute(pattern="needle", path=str(root))
+        reset_native_cache()
+        assert result.success
+        assert "keep.py" in result.output
+        assert "secret.txt" not in result.output
+        assert "skip.py" not in result.output
+
+
+class TestListFilesTool:
+    def _tree(self, root: Path) -> None:
+        (root / ".git").mkdir()
+        (root / ".gitignore").write_text("secret.txt\n", encoding="utf-8")
+        (root / "keep.py").write_text("print(1)\n", encoding="utf-8")
+        (root / "secret.txt").write_text("nope\n", encoding="utf-8")
+        hidden = root / ".hidden"
+        hidden.mkdir()
+        (hidden / "skip.py").write_text("print(2)\n", encoding="utf-8")
+        nested = root / "src"
+        nested.mkdir()
+        (nested / "app.py").write_text("print(3)\n", encoding="utf-8")
+        __import__("subprocess").run(["git", "init"], cwd=root, check=True, capture_output=True)
+
+    def test_list_files_skips_ignored_and_hidden(self, tmp_path):
+        from clis.tools.builtin import ListFilesTool
+
+        self._tree(tmp_path)
+        result = ListFilesTool().execute(path=str(tmp_path), pattern="*", recursive=True)
+        assert result.success
+        assert "keep.py" in result.output
+        assert "src/app.py" in result.output
+        assert "secret.txt" not in result.output
+        assert "skip.py" not in result.output
+
+    def test_list_files_fallback_matches_ignore_rules(self, tmp_path, monkeypatch):
+        from clis.native import reset_native_cache
+        from clis.tools.builtin import ListFilesTool
+
+        monkeypatch.setenv("CLIS_NATIVE", "0")
+        reset_native_cache()
+        self._tree(tmp_path)
+        result = ListFilesTool().execute(path=str(tmp_path), pattern="*.py", recursive=True)
+        reset_native_cache()
+        assert result.success
+        assert "keep.py" in result.output
+        assert "src/app.py" in result.output
+        assert "skip.py" not in result.output
+
+    def test_list_files_caps_a_long_listing(self, tmp_path, monkeypatch):
+        from clis.native import reset_native_cache
+        from clis.tools.builtin import ListFilesTool
+        from clis.tools.filesystem import walk
+
+        monkeypatch.setenv("CLIS_NATIVE", "0")
+        reset_native_cache()
+        monkeypatch.setattr(walk, "LIST_FILE_LIMIT", 3)
+        for index in range(6):
+            (tmp_path / f"f{index}.txt").write_text("x\n", encoding="utf-8")
+        result = ListFilesTool().execute(path=str(tmp_path), pattern="*.txt", recursive=False)
+        reset_native_cache()
+        assert result.success
+        assert result.metadata["count"] == 6
+        assert result.metadata["shown"] == 3
+        assert "Results limited to 3 of 6" in result.output
+
+    def test_list_files_fallback_honors_gitignore_when_not_recursive(self, tmp_path, monkeypatch):
+        from clis.native import reset_native_cache
+        from clis.tools.builtin import ListFilesTool
+
+        monkeypatch.setenv("CLIS_NATIVE", "0")
+        reset_native_cache()
+        self._tree(tmp_path)
+        result = ListFilesTool().execute(path=str(tmp_path), pattern="*", recursive=False)
+        reset_native_cache()
+        assert result.success
+        assert "keep.py" in result.output
+        assert "secret.txt" not in result.output
+        assert "src/app.py" not in result.output
+
+    def test_list_files_fallback_walks_nested_repositories(self, tmp_path, monkeypatch):
+        from clis.native import reset_native_cache
+        from clis.tools.builtin import ListFilesTool
+
+        monkeypatch.setenv("CLIS_NATIVE", "0")
+        reset_native_cache()
+        parent = tmp_path / "workspace"
+        parent.mkdir()
+        (parent / "loose.py").write_text("print(0)\n", encoding="utf-8")
+        for name in ("alpha", "beta"):
+            repo = parent / name
+            repo.mkdir()
+            (repo / ".gitignore").write_text("secret.txt\n", encoding="utf-8")
+            (repo / "keep.py").write_text("print(1)\n", encoding="utf-8")
+            (repo / "secret.txt").write_text("nope\n", encoding="utf-8")
+            __import__("subprocess").run(["git", "init"], cwd=repo, check=True, capture_output=True)
+        result = ListFilesTool().execute(path=str(parent), pattern="*.py", recursive=True)
+        reset_native_cache()
+        assert result.success
+        assert "loose.py" in result.output
+        assert "alpha/keep.py" in result.output
+        assert "beta/keep.py" in result.output
+        assert "secret.txt" not in result.output
+
+    def test_list_files_fallback_includes_submodule_files(self, tmp_path, monkeypatch):
+        from clis.native import reset_native_cache
+        from clis.tools.builtin import ListFilesTool
+
+        monkeypatch.setenv("CLIS_NATIVE", "0")
+        reset_native_cache()
+        child = tmp_path / "child"
+        parent = tmp_path / "parent"
+        child.mkdir()
+        parent.mkdir()
+        (child / "mod.py").write_text("print(1)\n", encoding="utf-8")
+        git = [
+            "git",
+            "-c",
+            "user.email=clis@example.com",
+            "-c",
+            "user.name=clis",
+            "-c",
+            "protocol.file.allow=always",
+        ]
+        run = __import__("subprocess").run
+        run(["git", "init"], cwd=child, check=True, capture_output=True)
+        run(git + ["add", "mod.py"], cwd=child, check=True, capture_output=True)
+        run(git + ["commit", "-m", "init"], cwd=child, check=True, capture_output=True)
+        run(["git", "init"], cwd=parent, check=True, capture_output=True)
+        run(
+            git + ["submodule", "add", str(child), "vendor/child"],
+            cwd=parent,
+            check=True,
+            capture_output=True,
+        )
+        result = ListFilesTool().execute(path=str(parent), pattern="*.py", recursive=True)
+        reset_native_cache()
+        assert result.success
+        assert "vendor/child/mod.py" in result.output
+
+    def test_list_files_fallback_skips_tracked_ignored_files(self, tmp_path, monkeypatch):
+        from clis.native import reset_native_cache
+        from clis.tools.builtin import ListFilesTool
+
+        monkeypatch.setenv("CLIS_NATIVE", "0")
+        reset_native_cache()
+        (tmp_path / ".gitignore").write_text("secret.txt\n", encoding="utf-8")
+        (tmp_path / "keep.py").write_text("print(1)\n", encoding="utf-8")
+        (tmp_path / "secret.txt").write_text("nope\n", encoding="utf-8")
+        git = ["git", "-c", "user.email=clis@example.com", "-c", "user.name=clis"]
+        run = __import__("subprocess").run
+        run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
+        run(git + ["add", "-f", "secret.txt", "keep.py", ".gitignore"], cwd=tmp_path, check=True, capture_output=True)
+        result = ListFilesTool().execute(path=str(tmp_path), pattern="*", recursive=True)
+        reset_native_cache()
+        assert result.success
+        assert "keep.py" in result.output
+        assert "secret.txt" not in result.output
+
+    def test_list_files_skips_dependency_dirs_and_symlinks(self, tmp_path, monkeypatch):
+        from clis.native import reset_native_cache
+        from clis.tools.builtin import ListFilesTool
+        from clis.tools.filesystem import walk
+
+        (tmp_path / "keep.py").write_text("print(1)\n", encoding="utf-8")
+        dep = tmp_path / "node_modules" / "pkg"
+        dep.mkdir(parents=True)
+        (dep / "index.js").write_text("export default 1\n", encoding="utf-8")
+        (tmp_path / "link.py").symlink_to(tmp_path / "keep.py")
+
+        native = ListFilesTool().execute(path=str(tmp_path), pattern="*", recursive=True)
+        assert native.success
+        assert "keep.py" in native.output
+        assert "index.js" not in native.output
+        assert "link.py" not in native.output
+
+        monkeypatch.setenv("CLIS_NATIVE", "0")
+        reset_native_cache()
+        fallback = ListFilesTool().execute(path=str(tmp_path), pattern="*", recursive=True)
+        reset_native_cache()
+        assert fallback.success
+        assert "keep.py" in fallback.output
+        assert "index.js" not in fallback.output
+        assert "link.py" not in fallback.output
+
+        if walk._case_insensitive(str(tmp_path)):
+            assert walk._canonical_names(tmp_path, ["KEEP.py"]) == ["keep.py"]
+
 
 class TestSearchReplaceTool:
     """Tests for search_replace tool."""
