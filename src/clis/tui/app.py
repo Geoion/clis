@@ -124,6 +124,7 @@ class ClisApp(App):
         self._probe_inflight = False
         self._probe_gen = 0
         self._slash_static_sent = False
+        self._runtime_loading = False
 
     def _apply_runtime_command(self, name: str, arg: str) -> str:
         """Persist a runtime setting and optionally relaunch. Returns user-facing text."""
@@ -223,12 +224,11 @@ class ClisApp(App):
         yield InputPanel(id="input-panel")
 
     def _refresh_prompt_tags(self) -> None:
-        """Recompute Warp-style context pills (branch, path, env, …)."""
+        """Recompute Warp-style context pills (branch, path, model)."""
         cwd = self.session.cwd or os.getcwd()
         self.query_one("#prompt-tags", PromptTags).refresh_tags(
             cwd=cwd,
             model=self._model_name,
-            session_id=self.session.id,
             rate=self._token_rate,
             todos=sum(1 for item in (self.session.todos or []) if item.get("status") != "done"),
         )
@@ -248,7 +248,6 @@ class ClisApp(App):
         status = self.query_one("#status", StatusBar)
         status.update_status(
             model=self._model_name,
-            session_id=self.session.id,
             cwd=cwd,
             state="idle",
         )
@@ -262,6 +261,7 @@ class ClisApp(App):
 
         self.query_one("#composer", Composer).focus_input()
         self._sync_composer_cwd()
+        self._ensure_runtime()
 
     def _sync_composer_cwd(self) -> None:
         """Keep shell path completions rooted at the session cwd."""
@@ -967,9 +967,7 @@ class ClisApp(App):
                 auto_approve=False,
             )
             self._replay_session()
-            self.query_one("#status", StatusBar).update_status(
-                session_id=self.session.id, state="idle"
-            )
+            self.query_one("#status", StatusBar).update_status(state="idle")
             self._refresh_prompt_tags()
             self._sync_composer_cwd()
             if selector.is_open:
@@ -990,9 +988,7 @@ class ClisApp(App):
                 auto_approve=False,
             )
             self._replay_session()
-            self.query_one("#status", StatusBar).update_status(
-                session_id=self.session.id, state="idle"
-            )
+            self.query_one("#status", StatusBar).update_status(state="idle")
             self._refresh_prompt_tags()
             self._sync_composer_cwd()
             if selector.is_open:
@@ -1307,8 +1303,50 @@ class ClisApp(App):
         elif event.type == "text" and event.meta.get("role") != "user":
             messages.add_message("assistant", event.content)
 
+    def _show_load_status(self, text: str) -> None:
+        self._runtime_loading = True
+        if self._turn_active:
+            return
+        self.query_one("#status", StatusBar).update_status(state=text or "loading")
+
+    def _finish_runtime_load(self, ok: bool, message: str) -> None:
+        self._runtime_loading = False
+        if self._turn_active:
+            return
+        if ok:
+            self.query_one("#status", StatusBar).update_status(state="idle")
+            return
+        self.query_one("#status", StatusBar).update_status(state="load failed")
+        if message:
+            self.query_one("#messages", MessageList).add_message("error", message)
+
+    @work(thread=True)
+    def _ensure_runtime(self) -> None:
+        """Start or wait for the configured runtime and show load progress."""
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            return
+        if not self.config_manager.llm_config_path.exists():
+            return
+        try:
+            config = self.config_manager.load_llm_config()
+        except (ValueError, OSError):
+            return
+        from clis.agent.runtime_manager import begin_runtime_preload, wait_runtime_preload
+        from clis.config.profiles import is_local_provider
+
+        if not is_local_provider(config.provider):
+            return
+        begin_runtime_preload(config)
+        result = wait_runtime_preload(
+            config,
+            on_progress=lambda text: self.call_from_thread(self._show_load_status, text),
+        )
+        self.call_from_thread(self._finish_runtime_load, result.ok, result.message)
+
     def _turn_finished(self) -> None:
         self._turn_active = False
+        if self._runtime_loading:
+            return
         self.query_one("#status", StatusBar).update_status(state="idle")
         # Refresh tags in case cwd/branch changed during the turn
         self._refresh_prompt_tags()
