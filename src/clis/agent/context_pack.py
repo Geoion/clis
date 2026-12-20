@@ -18,6 +18,7 @@ from clis.config.context_budget import (
     CHARS_PER_TOKEN,
     QUALITY_TOOL_TOKENS,
     compact_threshold,
+    count_tokens,
 )
 from clis.session.models import Message
 from clis.session.transcript import head_tail
@@ -68,12 +69,19 @@ class ArtifactStore:
 
 
 def estimate_messages(messages: Sequence[ChatMessage]) -> int:
+    from clis.config.runtime_tokenizer import runtime_count
+
     total = 0
     for message in messages:
-        total += max(1, len(message.content) // CHARS_PER_TOKEN)
-        total += max(0, len(message.reasoning) // CHARS_PER_TOKEN)
+        total += count_tokens(message.content, empty_floor=1)
+        total += count_tokens(message.reasoning, empty_floor=0)
         for call in message.tool_calls:
-            total += max(1, len(call.name) + len(str(call.arguments))) // CHARS_PER_TOKEN
+            piece = call.name + str(call.arguments)
+            counted = runtime_count(piece)
+            if counted is not None:
+                total += counted
+            else:
+                total += max(1, len(piece)) // CHARS_PER_TOKEN
     return total
 
 
