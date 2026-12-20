@@ -1,10 +1,10 @@
 # =============================================================================
 # CLIS LLM Configuration
 # =============================================================================
-# Local runtimes only: ollama, strata, unsloth.
+# Local runtimes only: ollama, strata, unsloth, llamacpp.
 # Switch inside CLIS with /runtime. Context uses the runtime's own spelling:
 #   /context 256k
-# Strata and Unsloth pick up context only after /context 256k --restart.
+# Strata, Unsloth, and llama.cpp pick up context only after /context 256k --restart.
 # Ollama applies num_ctx on the next /api/chat request.
 # =============================================================================
 
@@ -82,6 +82,16 @@ runtime:
 #     - q8_0
 #     - --cache-type-v
 #     - q8_0
+
+# --- llama.cpp
+# provider: llamacpp
+# api:
+#   base_url: http://127.0.0.1:9931/v1
+#   timeout: 600
+# runtime:
+#   model: user/repo:quant
+#   ctx_size: 262144
+#   port: 9931
 
 # Non-thinking sampling, if you set reasoning_effort: none
 # temperature: 0.7
