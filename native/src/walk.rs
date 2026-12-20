@@ -3,8 +3,11 @@
 //! Hidden paths and gitignore rules are skipped. File patterns accept the
 //! same brace and comma forms as the Python tools.
 
+use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::SystemTime;
 
 use globset::GlobBuilder;
 use ignore::{DirEntry, ParallelVisitor, ParallelVisitorBuilder, WalkBuilder, WalkState};
@@ -180,40 +183,128 @@ fn walker(root: &Path, recursive: bool) -> ignore::Walk {
     builder.build()
 }
 
-/// Files under ``root`` that survive ignore rules and ``globs``.
-///
-/// ``recursive`` false keeps only the directory itself, matching a non-recursive list.
-pub fn candidate_files(root: &Path, globs: &GlobFilter, recursive: bool) -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    if root.is_file() {
-        if !has_hidden_component(root) && globs.matches(root) {
-            files.push(root.to_path_buf());
-        }
-        return files;
-    }
-    if !recursive {
-        for entry in walker(root, false) {
-            let Ok(entry) = entry else {
-                continue;
-            };
-            let is_file = entry
-                .file_type()
-                .map(|kind| kind.is_file())
-                .unwrap_or(false);
-            if !is_file {
-                continue;
-            }
-            let path = entry.path();
-            if has_hidden_component(path) || !globs.matches(path) {
-                continue;
-            }
-            files.push(path.to_path_buf());
-        }
-        files.sort();
-        return files;
-    }
+const INDEX_CAP: usize = 8;
 
-    let collected = Mutex::new(Vec::new());
+struct WalkIndex {
+    root: PathBuf,
+    recursive: bool,
+    dirs: Vec<(PathBuf, SystemTime)>,
+    files: Vec<PathBuf>,
+}
+
+struct WalkSnapshot {
+    files: Vec<PathBuf>,
+    dirs: Vec<(PathBuf, SystemTime)>,
+}
+
+static INDEX: Mutex<Vec<WalkIndex>> = Mutex::new(Vec::new());
+static CACHE_HITS: AtomicU64 = AtomicU64::new(0);
+
+fn canonical_root(root: &Path) -> PathBuf {
+    root.canonicalize().unwrap_or_else(|_| root.to_path_buf())
+}
+
+fn dir_mtime(path: &Path) -> Option<SystemTime> {
+    fs::metadata(path).ok()?.modified().ok()
+}
+
+fn stamp_fresh(dirs: &[(PathBuf, SystemTime)]) -> bool {
+    dirs.iter()
+        .all(|(path, mtime)| dir_mtime(path).as_ref() == Some(mtime))
+}
+
+fn cached_snapshot(root: &Path, recursive: bool) -> Option<Vec<PathBuf>> {
+    let key = canonical_root(root);
+    let (dirs, files) = {
+        let guard = INDEX.lock().ok()?;
+        let found = guard
+            .iter()
+            .find(|entry| entry.root == key && entry.recursive == recursive)?;
+        (found.dirs.clone(), found.files.clone())
+    };
+    if !stamp_fresh(&dirs) {
+        return None;
+    }
+    CACHE_HITS.fetch_add(1, Ordering::Relaxed);
+    Some(files)
+}
+
+fn store_snapshot(root: &Path, recursive: bool, snapshot: &WalkSnapshot) {
+    let key = canonical_root(root);
+    let Ok(mut guard) = INDEX.lock() else {
+        return;
+    };
+    guard.retain(|entry| !(entry.root == key && entry.recursive == recursive));
+    if guard.len() >= INDEX_CAP {
+        guard.remove(0);
+    }
+    guard.push(WalkIndex {
+        root: key,
+        recursive,
+        dirs: snapshot.dirs.clone(),
+        files: snapshot.files.clone(),
+    });
+}
+
+/// Drop the process walk index. Tests use this between temporary trees.
+pub fn clear_walk_cache() {
+    if let Ok(mut guard) = INDEX.lock() {
+        guard.clear();
+    }
+    CACHE_HITS.store(0, Ordering::Relaxed);
+}
+
+pub fn walk_cache_hits() -> u64 {
+    CACHE_HITS.load(Ordering::Relaxed)
+}
+
+fn indexed_files(root: &Path, recursive: bool) -> Vec<PathBuf> {
+    if let Some(files) = cached_snapshot(root, recursive) {
+        return files;
+    }
+    let snapshot = if recursive {
+        walk_recursive(root)
+    } else {
+        walk_shallow(root)
+    };
+    store_snapshot(root, recursive, &snapshot);
+    snapshot.files
+}
+
+fn walk_shallow(root: &Path) -> WalkSnapshot {
+    let mut files = Vec::new();
+    let mut dirs = Vec::new();
+    for entry in walker(root, false) {
+        let Ok(entry) = entry else {
+            continue;
+        };
+        let path = entry.path();
+        let is_dir = entry
+            .file_type()
+            .map(|kind| kind.is_dir())
+            .unwrap_or(false);
+        if is_dir {
+            if let Some(mtime) = dir_mtime(path) {
+                dirs.push((path.to_path_buf(), mtime));
+            }
+            continue;
+        }
+        let is_file = entry
+            .file_type()
+            .map(|kind| kind.is_file())
+            .unwrap_or(false);
+        if !is_file || has_hidden_component(path) {
+            continue;
+        }
+        files.push(path.to_path_buf());
+    }
+    files.sort();
+    WalkSnapshot { files, dirs }
+}
+
+fn walk_recursive(root: &Path) -> WalkSnapshot {
+    let collected_files = Mutex::new(Vec::new());
+    let collected_dirs = Mutex::new(Vec::new());
     let mut builder = WalkBuilder::new(root);
     configure_walk(&mut builder, true);
     builder.threads(
@@ -223,32 +314,52 @@ pub fn candidate_files(root: &Path, globs: &GlobFilter, recursive: bool) -> Vec<
             .min(8),
     );
     let mut collector = FileCollector {
-        globs,
-        collected: &collected,
+        files: &collected_files,
+        dirs: &collected_dirs,
     };
     builder.build_parallel().visit(&mut collector);
-    let mut files = collected.into_inner().expect("walk files");
+    let mut files = collected_files.into_inner().expect("walk files");
+    let dirs = collected_dirs.into_inner().expect("walk dirs");
     files.sort();
-    files
+    WalkSnapshot { files, dirs }
+}
+
+/// Files under ``root`` that survive ignore rules and ``globs``.
+///
+/// ``recursive`` false keeps only the directory itself, matching a non-recursive list.
+/// Repeated calls reuse one walk until a cached directory mtime changes.
+pub fn candidate_files(root: &Path, globs: &GlobFilter, recursive: bool) -> Vec<PathBuf> {
+    if root.is_file() {
+        if !has_hidden_component(root) && globs.matches(root) {
+            return vec![root.to_path_buf()];
+        }
+        return Vec::new();
+    }
+    indexed_files(root, recursive)
+        .into_iter()
+        .filter(|path| globs.matches(path))
+        .collect()
 }
 
 struct FileCollector<'a> {
-    globs: &'a GlobFilter,
-    collected: &'a Mutex<Vec<PathBuf>>,
+    files: &'a Mutex<Vec<PathBuf>>,
+    dirs: &'a Mutex<Vec<(PathBuf, SystemTime)>>,
 }
 
 struct FileVisitor<'a> {
-    globs: &'a GlobFilter,
-    collected: &'a Mutex<Vec<PathBuf>>,
-    local: Vec<PathBuf>,
+    files: &'a Mutex<Vec<PathBuf>>,
+    dirs: &'a Mutex<Vec<(PathBuf, SystemTime)>>,
+    local_files: Vec<PathBuf>,
+    local_dirs: Vec<(PathBuf, SystemTime)>,
 }
 
 impl<'s> ParallelVisitorBuilder<'s> for FileCollector<'s> {
     fn build(&mut self) -> Box<dyn ParallelVisitor + 's> {
         Box::new(FileVisitor {
-            globs: self.globs,
-            collected: self.collected,
-            local: Vec::new(),
+            files: self.files,
+            dirs: self.dirs,
+            local_files: Vec::new(),
+            local_dirs: Vec::new(),
         })
     }
 }
@@ -258,29 +369,40 @@ impl ParallelVisitor for FileVisitor<'_> {
         let Ok(entry) = entry else {
             return WalkState::Continue;
         };
+        let path = entry.path();
+        let is_dir = entry
+            .file_type()
+            .map(|kind| kind.is_dir())
+            .unwrap_or(false);
+        if is_dir {
+            if let Some(mtime) = dir_mtime(path) {
+                self.local_dirs.push((path.to_path_buf(), mtime));
+            }
+            return WalkState::Continue;
+        }
         let is_file = entry
             .file_type()
             .map(|kind| kind.is_file())
             .unwrap_or(false);
-        if !is_file {
+        if !is_file || has_hidden_component(path) {
             return WalkState::Continue;
         }
-        let path = entry.path();
-        if has_hidden_component(path) || !self.globs.matches(path) {
-            return WalkState::Continue;
-        }
-        self.local.push(path.to_path_buf());
+        self.local_files.push(path.to_path_buf());
         WalkState::Continue
     }
 }
 
 impl Drop for FileVisitor<'_> {
     fn drop(&mut self) {
-        if self.local.is_empty() {
-            return;
+        if !self.local_files.is_empty() {
+            if let Ok(mut collected) = self.files.lock() {
+                collected.append(&mut self.local_files);
+            }
         }
-        if let Ok(mut collected) = self.collected.lock() {
-            collected.append(&mut self.local);
+        if !self.local_dirs.is_empty() {
+            if let Ok(mut collected) = self.dirs.lock() {
+                collected.append(&mut self.local_dirs);
+            }
         }
     }
 }
