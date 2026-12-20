@@ -290,7 +290,12 @@ def _output_rows(
             add("(no output)", _META)
         else:
             for raw in body:
-                add(raw)
+                style = None
+                if isinstance(raw, str) and raw.startswith("+") and not raw.startswith("+++"):
+                    style = Style(color="green")
+                elif isinstance(raw, str) and raw.startswith("-") and not raw.startswith("---"):
+                    style = Style(color="red")
+                add(raw, style)
         return rows
     hidden = total - collapsed_visible
     add(
@@ -298,7 +303,12 @@ def _output_rows(
         _META,
     )
     for raw in body[-collapsed_visible:]:
-        add(raw)
+        style = None
+        if isinstance(raw, str) and raw.startswith("+") and not raw.startswith("+++"):
+            style = Style(color="green")
+        elif isinstance(raw, str) and raw.startswith("-") and not raw.startswith("---"):
+            style = Style(color="red")
+        add(raw, style)
     return rows
 
 
