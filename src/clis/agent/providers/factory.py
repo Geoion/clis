@@ -41,9 +41,14 @@ def build_local_provider(config: LLMConfig) -> LLMProvider:
             keep_alive=config.runtime.keep_alive or "30m",
         )
 
+    # Strata chat uses the id the server reports. runtime.model is the launch size.
+    if config.provider == "strata":
+        chat_model = config.model.name or config.runtime.model or config.provider
+    else:
+        chat_model = config.runtime.model or config.model.name or config.provider
     return LocalOpenAIProvider(
         base_url=config.api.base_url,
-        model=config.runtime.model or config.model.name or config.provider,
+        model=chat_model,
         kind=config.provider,
         api_key=config.api.key,
         temperature=float(sampling["temperature"]),
