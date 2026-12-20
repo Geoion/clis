@@ -2,7 +2,7 @@
 Session data models for multi-turn conversations.
 
 Persisted by SessionStore under ``~/.clis/sessions/<id>.json``.
-``permission_mode`` is unused. Turns run with auto-approve.
+``permission_mode`` is ``default``, ``accept_edits``, ``bypass``, or ``plan``.
 """
 
 from __future__ import annotations
@@ -51,6 +51,7 @@ class Session(BaseModel):
     entries: List[Message] = Field(default_factory=list)
     leaf_id: Optional[str] = None
     permission_mode: str = "default"
+    todos: List[Dict[str, Any]] = Field(default_factory=list)
     title: Optional[str] = None
 
     @model_validator(mode="after")
