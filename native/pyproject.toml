@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "clis-native"
-version = "0.2.2"
+version = "0.2.3"
 description = "Native search and context packing for CLIS"
 requires-python = ">=3.9"
 classifiers = ["Programming Language :: Rust"]
