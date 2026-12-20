@@ -17,7 +17,7 @@ from clis.config.profiles import (
 
 
 def build_local_provider(config: LLMConfig) -> LLMProvider:
-    """Build an Ollama, Strata, or Unsloth client from the current config."""
+    """Build an Ollama, Strata, Unsloth, or llama.cpp client from the current config."""
     if not is_local_provider(config.provider):
         raise ValueError(f"Provider {config.provider} is not a local runtime")
 
