@@ -1,6 +1,6 @@
-"""OpenAI-compatible client for Strata and Unsloth.
+"""OpenAI-compatible client for Strata, Unsloth, and llama.cpp.
 
-Both servers choose the context window at launch. This client reads that
+These servers choose the context window at launch. This client reads that
 window from ``/health`` or ``/v1/models`` and never sends ``num_ctx``.
 """
 
@@ -12,6 +12,7 @@ from urllib.parse import urlparse, urlunparse
 
 import requests
 
+from clis.agent.interrupt import iter_cancellable_lines
 from clis.agent.providers.base import LLMProvider
 from clis.agent.providers.chat_types import ChatMessage, ChatResult
 from clis.agent.providers.payloads import (
@@ -74,7 +75,7 @@ class LocalOpenAIProvider(LLMProvider):
         """Read the context length the running server was launched with."""
         origin = server_origin(self.base_url or "")
         candidates = []
-        if self.kind == "strata":
+        if self.kind in ("strata", "llamacpp"):
             candidates.append(f"{origin}/health")
         candidates.append(f"{(self.base_url or '').rstrip('/')}/models")
         candidates.append(f"{origin}/v1/models")
@@ -230,9 +231,7 @@ class LocalOpenAIProvider(LLMProvider):
             ) as response:
                 response.raise_for_status()
                 response.encoding = "utf-8"
-                for line in response.iter_lines():
-                    if stop and stop():
-                        break
+                for line in iter_cancellable_lines(response, stop):
                     data = _sse_data(line)
                     if data is None:
                         continue
