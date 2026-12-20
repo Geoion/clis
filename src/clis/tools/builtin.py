@@ -23,7 +23,11 @@ class ListFilesTool(Tool):
     
     @property
     def description(self) -> str:
-        return "List file names in a directory. pattern filters names, such as *.py. Set recursive to walk subdirectories."
+        return (
+            "List file names in a directory. pattern filters names, such as *.py. "
+            "Set recursive to walk subdirectories. Hidden, gitignored, symlink, and dependency paths are skipped. "
+            "Long listings are capped."
+        )
     
     @property
     def parameters(self) -> Dict[str, Any]:
@@ -52,47 +56,53 @@ class ListFilesTool(Tool):
     def execute(self, path: str = ".", pattern: str = "*", recursive: bool = False) -> ToolResult:
         """Execute list files."""
         try:
-            path_obj = Path(path)
-            
+            path_obj = Path(path).expanduser()
+
             if not path_obj.exists():
                 return ToolResult(
                     success=False,
                     output="",
                     error=f"Path does not exist: {path}"
                 )
-            
+
             if not path_obj.is_dir():
                 return ToolResult(
                     success=False,
                     output="",
                     error=f"Path is not a directory: {path}"
                 )
-            
-            # List files
-            if recursive:
-                files = list(path_obj.rglob(pattern))
+
+            from clis.native import list_files as native_list_files
+            from clis.tools.filesystem.walk import (
+                LIST_FILE_LIMIT,
+                list_relative,
+                render_file_list,
+            )
+
+            native = native_list_files(
+                str(path_obj),
+                pattern=pattern,
+                recursive=recursive,
+                max_files=LIST_FILE_LIMIT,
+            )
+            if native is not None and not native.get("error"):
+                files = [str(item) for item in (native.get("files") or [])]
+                total = int(native.get("total") or len(files))
+                truncated = bool(native.get("truncated"))
             else:
-                files = list(path_obj.glob(pattern))
-            
-            # Filter out directories, only keep files
-            files = [f for f in files if f.is_file()]
-            
-            # Sort by name
-            files.sort()
-            
-            # Format output
-            if not files:
-                output = f"No files found matching pattern '{pattern}' in {path}"
-            else:
-                output = f"Found {len(files)} file(s) in {path}:\n"
-                output += "\n".join([f"  {f.relative_to(path_obj) if f.is_relative_to(path_obj) else f}" for f in files])
-            
+                if native is not None and native.get("error"):
+                    return ToolResult(success=False, output="", error=str(native["error"]))
+                files, total, truncated = list_relative(
+                    path_obj, pattern, recursive, LIST_FILE_LIMIT
+                )
+
+            output = render_file_list(path, files, total, truncated, pattern)
             return ToolResult(
                 success=True,
                 output=output,
-                metadata={"count": len(files), "files": [str(f) for f in files]}
+                metadata={"count": total, "shown": len(files), "files": files},
             )
-        
+
         except Exception as e:
             logger.error(f"Error listing files: {e}")
             return ToolResult(
