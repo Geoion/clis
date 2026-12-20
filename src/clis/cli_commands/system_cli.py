@@ -107,6 +107,7 @@ def doctor() -> None:
     
     # LLM Configuration
     console.print("\n[bold]LLM Configuration:[/bold]")
+    llm_config = None
     try:
         llm_config = config_manager.load_llm_config()
         llm_table = Table(show_header=False)
@@ -126,7 +127,16 @@ def doctor() -> None:
         console.print(llm_table)
         
     except Exception as e:
+        llm_config = None
         console.print(f"[red]❌ Error loading LLM config: {e}[/red]")
+
+    console.print("\n[bold]Local runtimes:[/bold]")
+    try:
+        from clis.agent.runtime_manager import format_status
+
+        console.print(format_status(llm_config), markup=False, highlight=False)
+    except Exception as e:
+        console.print(f"[red]  Error checking runtimes: {e}[/red]")
     
     # Skills
     console.print("\n[bold]Skills:[/bold]")
@@ -189,7 +199,7 @@ def _choose_detected_model(models, explicit_provider: bool):
 @click.command(name="init")
 @click.option(
     "--provider",
-    type=click.Choice(["ollama", "strata", "unsloth"]),
+    type=click.Choice(["ollama", "strata", "unsloth", "llamacpp"]),
     help="Local runtime to use",
 )
 def init(provider: str = None) -> None:
@@ -224,7 +234,7 @@ def init(provider: str = None) -> None:
         default_index = preferred_runtime_index(presences)
         choice = click.prompt(
             "Select runtime",
-            type=click.Choice(["1", "2", "3"]),
+            type=click.Choice([str(index) for index in range(1, len(presences) + 1)]),
             default=str(default_index + 1),
         )
         provider = presences[int(choice) - 1].provider
@@ -236,6 +246,14 @@ def init(provider: str = None) -> None:
             f"{provider} is not on PATH and its default server is not running. "
             "The config will still be written."
         )
+    if provider in ("ollama", "llamacpp") and not selected.installed:
+        from clis.agent.runtime_manager import install_plan, install_runtime
+
+        plan = install_plan(provider, upgrade=False)
+        click.echo(plan.message)
+        if plan.ok and plan.argv and click.confirm(f"Install {provider} now?", default=False):
+            result = install_runtime(provider)
+            click.echo(result.message)
 
     model = _choose_detected_model(selected.models, explicit_provider=explicit)
     if model:
