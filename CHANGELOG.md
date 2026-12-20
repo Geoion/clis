@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.5 (2026-12-21)
+
+- llama.cpp is a local provider on port 9931. `clis runtime` can install, upgrade, start, and stop Ollama, Strata, llama.cpp, and Unsloth, and it lists, pulls, and removes models with each runtime's own commands.
+- The TUI shows prompt-read progress, asks before writes and shell commands, accepts `@` file mentions, and can cancel a running turn. `/plan` keeps the turn read-only until the plan is confirmed.
+- `todo_write` records the current task list. Relative tool paths resolve against the session directory.
+
 ## 0.2.4 (2026-12-21)
 
 - Homebrew installs build `clis_native` for this Mac. `clis doctor` reports the native module as loaded. `CLIS_NATIVE=0` still keeps the Python path.
