@@ -55,15 +55,15 @@ runtime:
 #   base_url: http://127.0.0.1:8080/v1
 #   timeout: 600
 # model:
-#   name: strata
+#   name: qwen4-35b-a3b-ultra
 #   temperature: 1.0
 #   top_p: 0.95
 #   top_k: 20
 #   max_tokens: 8192
 #   reasoning_effort: high
 # runtime:
-#   family: unsloth
-#   model: UD-Q4_K_XL
+#   family: qwen4-35b-a3b
+#   model: ultra
 #   context: 256k
 #   kv: q4_0
 #   port: 8080
