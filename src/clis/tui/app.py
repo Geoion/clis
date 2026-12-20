@@ -19,6 +19,7 @@ from textual import work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 
+from clis.agent.permissions import is_plan_confirmation
 from clis.agent.session_agent import AgentEvent, SessionAgent
 from clis.config import ConfigManager
 from clis.session.manager import SessionManager
@@ -44,7 +45,7 @@ def probe_provider_models(provider: str, base_url: str) -> tuple:
     """Return ``(running, names, ok)`` using the runtime's existing probe."""
     from clis.agent.runtime_ctl import _candidate_urls, _probe_server
 
-    if provider not in ("ollama", "strata", "unsloth"):
+    if provider not in ("ollama", "strata", "unsloth", "llamacpp"):
         return False, [], False
     urls: list[str] = []
     if base_url:
@@ -101,7 +102,7 @@ class ClisApp(App):
             session=self.session,
             config_manager=self.config_manager,
             session_manager=self.session_manager,
-            auto_approve=True,
+            auto_approve=False,
         )
         # Do NOT name this `_running` — Textual App already uses that attribute.
         self._turn_active = False
@@ -114,6 +115,9 @@ class ClisApp(App):
         self._pending_shell_card = None
         self._composer_restore: Optional[str] = None
         self._token_rate = ""
+        self._selector_kind = ""
+        self._pending_permission = False
+        self._mention_prefix = ""
         # Slash palette live catalogs. Probes run only while that level is open.
         self._live_kind = ""
         self._live_timer = None
@@ -226,6 +230,7 @@ class ClisApp(App):
             model=self._model_name,
             session_id=self.session.id,
             rate=self._token_rate,
+            todos=sum(1 for item in (self.session.todos or []) if item.get("status") != "done"),
         )
 
     def on_mount(self) -> None:
@@ -333,11 +338,23 @@ class ClisApp(App):
     def on_composer_submitted(self, event: Composer.Submitted) -> None:
         """A single-line /command opens the selector. Anything else is an agent turn."""
         text = event.value.strip()
-        if not text or self._turn_active:
+        if not text:
+            return
+        if self._turn_active:
+            self.agent.enqueue_followup(text)
+            self.query_one("#messages", MessageList).add_message(
+                "system", "Follow-up queued until the current tool batch finishes."
+            )
             return
         if event.mode == "command" or ("\n" not in text and text.startswith("/")):
             self._open_selector(text)
             return
+        if self.session.permission_mode == "plan" and is_plan_confirmation(text):
+            self.session.permission_mode = "default"
+            self.session_manager.save(self.session)
+            self.query_one("#messages", MessageList).add_message(
+                "system", "Plan confirmed. Writes and commands ask again."
+            )
         self._start_turn(text)
 
     def on_composer_slash_requested(self, event: Composer.SlashRequested) -> None:
@@ -347,18 +364,44 @@ class ClisApp(App):
             return
         self._open_selector(event.draft)
 
+    def on_composer_mention_requested(self, event: Composer.MentionRequested) -> None:
+        """Typing @ opens a file list from the session cwd."""
+        event.stop()
+        if self._turn_active or self._selector().is_open:
+            return
+        self._open_mentions(event.prefix)
+
     def on_slash_selector_live_changed(self, event: SlashSelector.LiveChanged) -> None:
         event.stop()
         self._sync_live_catalog(event.live, visible=event.visible)
 
     def on_slash_selector_closed(self, event: SlashSelector.Closed) -> None:
         event.stop()
+        kind = self._selector_kind
+        self._selector_kind = ""
+        if kind == "permission" and self._pending_permission:
+            self._pending_permission = False
+            self.agent.decide_permission("deny")
         text = self._composer_restore or ""
         self._composer_restore = None
         self._show_composer(text)
 
     def on_slash_selector_ran(self, event: SlashSelector.Ran) -> None:
         event.stop()
+        if self._selector_kind == "permission":
+            self._selector_kind = ""
+            self._pending_permission = False
+            self.agent.decide_permission(event.text)
+            if self._selector().is_open:
+                self._selector().close()
+            return
+        if self._selector_kind == "mention" or event.pick and self._selector_kind == "mention":
+            self._selector_kind = ""
+            composer = self.query_one("#composer", Composer)
+            composer.replace_mention(event.text)
+            if self._selector().is_open:
+                self._selector().close()
+            return
         if event.pick:
             self._pick_tree_entry(event.text)
             return
@@ -437,6 +480,7 @@ class ClisApp(App):
             if parsed.port:
                 ctx.port = str(parsed.port)
         ctx.tree = self._tree_catalog()
+        ctx.permission_mode = self.session.permission_mode or "default"
         return ctx
 
     def _tree_catalog(self) -> tuple:
@@ -505,7 +549,17 @@ class ClisApp(App):
                 }
                 self.call_from_thread(self._apply_runtime_probe, gen, status, True)
                 return
-            running, names, ok = probe_provider_models(provider, base_url)
+            try:
+                config = self.config_manager.load_llm_config()
+                from clis.agent.runtime_manager import list_models
+
+                records = list_models(config, provider)
+                names = [item.ref for item in records]
+                running, _served, ok = probe_provider_models(provider, base_url)
+                if records:
+                    ok = True
+            except Exception:
+                running, names, ok = probe_provider_models(provider, base_url)
             self.call_from_thread(self._apply_model_probe, gen, provider, running, names, ok)
         except Exception:
             if kind == "runtime":
@@ -580,6 +634,10 @@ class ClisApp(App):
             return
         composer = self.query_one("#composer", Composer)
         messages = self.query_one("#messages", MessageList)
+        if self._turn_active:
+            self.agent.cancel()
+            messages.add_message("system", "Cancelling current turn…")
+            return
         if composer.input.text:
             composer.clear_input()
             self._ctrl_c_quit_armed = False
@@ -628,6 +686,79 @@ class ClisApp(App):
     def _selector(self) -> SlashSelector:
         return self.query_one("#slash-selector", SlashSelector)
 
+    def _open_mentions(self, prefix: str) -> None:
+        """Replace the composer with a file list for an @ mention."""
+        from clis.native import list_files as native_list_files
+        from clis.tools.filesystem.walk import LIST_FILE_LIMIT, list_relative
+        from clis.tui.commands import SlashCompletion
+
+        cwd = self.session.cwd or os.getcwd()
+        files: list[str] = []
+        native = native_list_files(cwd, pattern="*", recursive=True, max_files=LIST_FILE_LIMIT)
+        if native is not None and not native.get("error"):
+            files = [str(item) for item in (native.get("files") or [])]
+        else:
+            files, _total, _truncated = list_relative(
+                __import__("pathlib").Path(cwd), "*", True, LIST_FILE_LIMIT
+            )
+        needle = (prefix or "").lower()
+        rows = []
+        for path in files:
+            if needle and needle not in path.lower():
+                continue
+            rows.append(SlashCompletion(path, path, "Insert this path", path, "run"))
+            if len(rows) >= 40:
+                break
+        if not rows:
+            rows.append(SlashCompletion(prefix or ".", prefix or ".", "No matching file", prefix, "run"))
+        self._selector_kind = "mention"
+        self._mention_prefix = prefix
+        self.query_one("#input-panel", InputPanel).show_selector()
+        self._selector().open_choices("@ files", "Choose a file", rows, kind="mention")
+
+    def _open_permission(self, event: AgentEvent) -> None:
+        """Ask before a write or a command."""
+        from clis.tui.commands import SlashCompletion
+
+        preview = str(event.meta.get("preview") or "")
+        question = event.content
+        if preview:
+            question = question + "\n" + preview[:1200]
+        rows = [
+            SlashCompletion("allow_once", "Allow once", "Run this call", "allow_once", "run"),
+            SlashCompletion("allow_session", "Allow session", "Allow this tool for the session", "allow_session", "run"),
+            SlashCompletion("deny", "Deny", "Refuse this call", "deny", "run"),
+        ]
+        self._selector_kind = "permission"
+        self._pending_permission = True
+        self.query_one("#input-panel", InputPanel).show_selector()
+        self._selector().open_choices("Confirm", question, rows, kind="permission")
+        self.query_one("#status", StatusBar).update_status(state="confirm")
+
+    def _compact_now(self) -> str:
+        """Pack the current session and report what changed."""
+        from clis.agent.context_pack import ArtifactStore, PackReport, prepare_conversation
+        from clis.agent.local_loop import _task_text
+        from clis.agent.session_agent import user_text
+        from clis.config.profiles import resolve_actual_window, resolve_desired_window
+
+        config = self.config_manager.load_llm_config()
+        actual = resolve_actual_window(config, None) or resolve_desired_window(config)
+        store = ArtifactStore(self.session_manager.store.base_dir, self.session.id)
+        report = PackReport()
+        prepare_conversation(
+            self.session.messages,
+            actual,
+            _task_text(self.session, user_text(self.session) or "compact"),
+            store,
+            summarize=None,
+            report=report,
+        )
+        self.session.adopt_active_path()
+        self.session_manager.save(self.session)
+        notes = report.notices()
+        return "\n".join(notes) if notes else "History is already within the window."
+
     def _open_selector(self, draft: str) -> None:
         """Replace the composer with the selector for this slash draft."""
         composer = self.query_one("#composer", Composer)
@@ -665,8 +796,32 @@ class ClisApp(App):
         if not self.session.messages:
             messages.show_welcome()
             return
+        pending_calls: list = []
         for msg in self.session.messages:
             if msg.meta.get("steer"):
+                continue
+            if msg.role == "assistant":
+                reasoning = str(msg.meta.get("reasoning") or "").strip()
+                if reasoning and not self._thinking_hidden():
+                    messages.add_message("thinking", reasoning)
+                pending_calls = list(msg.meta.get("tool_calls") or [])
+                messages.add_message("assistant", msg.content, meta=msg.meta)
+                continue
+            if msg.role == "tool":
+                meta = dict(msg.meta)
+                call_id = str(meta.get("tool_call_id") or "")
+                for call in pending_calls:
+                    if not isinstance(call, dict):
+                        continue
+                    if call_id and str(call.get("id") or "") != call_id:
+                        continue
+                    arguments = call.get("arguments")
+                    if isinstance(arguments, dict):
+                        meta["arguments"] = arguments
+                    if call.get("name") and not meta.get("tool"):
+                        meta["tool"] = call.get("name")
+                    break
+                messages.add_message("tool", msg.content, meta=meta)
                 continue
             role = msg.role if msg.role in ("user", "assistant", "tool", "system") else "system"
             messages.add_message(role, msg.content, meta=msg.meta)
@@ -697,6 +852,12 @@ class ClisApp(App):
         if key in ("model.hide_thinking", "model.temperature"):
             self.config_manager.set_config_value(key, value)
             return f"Set {key} = {value}"
+        if key == "permission_mode":
+            if value not in ("default", "accept_edits", "bypass", "plan"):
+                return f"Unknown permission mode: {value}"
+            self.session.permission_mode = value
+            self.session_manager.save(self.session)
+            return f"Set permission_mode = {value}"
         if key in ("context", "kv", "port"):
             return self._apply_runtime_command(key, suffix)
         return f"Unknown setting: {key}"
@@ -704,6 +865,8 @@ class ClisApp(App):
     def _needs_selector(self, name: str, arg: str) -> Optional[str]:
         """Return the draft to open when a command still needs a choice."""
         token = arg.strip()
+        if name == "plan" and not arg.strip():
+            return "/plan "
         if name in ("effort", "thinking", "model", "runtime", "context", "kv", "port", "resume"):
             if not token:
                 return f"/{name} "
@@ -769,6 +932,25 @@ class ClisApp(App):
         if key in ("exit", "quit"):
             self.exit()
             return
+        if key == "compact":
+            if self._turn_active:
+                selector.set_note("Wait until the current turn finishes.")
+                return
+            note = self._compact_now()
+            self._show_selector_view("/compact", note)
+            return
+        if key == "plan":
+            token = arg.strip().lower()
+            if token in ("", "on"):
+                self.session.permission_mode = "plan"
+            elif token == "off":
+                self.session.permission_mode = "default"
+            else:
+                selector.set_note("Use /plan on or /plan off")
+                return
+            self.session_manager.save(self.session)
+            self._show_selector_view("/plan", f"Plan mode: {self.session.permission_mode}")
+            return
         if key == "clear":
             messages = self.query_one("#messages", MessageList)
             messages.clear_messages()
@@ -782,7 +964,7 @@ class ClisApp(App):
                 session=self.session,
                 config_manager=self.config_manager,
                 session_manager=self.session_manager,
-                auto_approve=True,
+                auto_approve=False,
             )
             self._replay_session()
             self.query_one("#status", StatusBar).update_status(
@@ -805,7 +987,7 @@ class ClisApp(App):
                 session=self.session,
                 config_manager=self.config_manager,
                 session_manager=self.session_manager,
-                auto_approve=True,
+                auto_approve=False,
             )
             self._replay_session()
             self.query_one("#status", StatusBar).update_status(
@@ -852,6 +1034,18 @@ class ClisApp(App):
                     return
                 self._show_selector_view("/config", body)
                 return
+        if key == "runtime" and arg.split()[:1] and arg.split()[0] in (
+            "install",
+            "upgrade",
+            "start",
+            "stop",
+            "models",
+            "pull",
+            "rm",
+        ):
+            text = self._apply_slash("runtime", arg)
+            self._show_selector_view("/runtime", text)
+            return
         if key == "apply" and "--restart" not in arg.split() and arg.strip() not in ("restart",):
             text = self._apply_runtime_command("apply", "")
             self._show_selector_view("/apply", text)
@@ -884,6 +1078,24 @@ class ClisApp(App):
     def _apply_slash(self, key: str, arg: str) -> str:
         if key == "effort":
             return self._set_thinking(arg)
+        if key == "runtime":
+            token = (arg.split() or [""])[0]
+            from clis.agent.runtime_manager import is_runtime_action, run_runtime_action
+
+            if is_runtime_action(token):
+                rest = arg.split(None, 1)[1] if len(arg.split()) > 1 else ""
+                try:
+                    config = self.config_manager.load_llm_config()
+                except Exception as exc:
+                    return f"Error: {exc}"
+                result = run_runtime_action(
+                    config,
+                    token,
+                    rest,
+                    echo=False,
+                    config_manager=self.config_manager,
+                )
+                return result.message
         if key in ("model", "runtime", "context", "kv", "port", "apply"):
             return self._apply_runtime_command(key, arg)
         if key == "config":
@@ -1005,9 +1217,40 @@ class ClisApp(App):
         if event.meta.get("stream") == "seal":
             messages.seal_stream()
             return
+        if event.type == "status":
+            self.query_one("#status", StatusBar).update_status(state=event.content or "running")
+            occupancy = event.meta.get("occupancy")
+            packed = event.meta.get("packed_tokens")
+            window = event.meta.get("window")
+            if not occupancy and packed is not None and window:
+                from clis.agent.prefill_progress import format_occupancy
+
+                occupancy = format_occupancy(int(packed), int(window))
+            if occupancy and occupancy not in (event.content or ""):
+                self.query_one("#status", StatusBar).update_status(
+                    state=f"{event.content} · {occupancy}" if event.content else str(occupancy)
+                )
+            return
         if event.type == "stats":
             self._token_rate = event.content
             self._refresh_prompt_tags()
+            packed = event.meta.get("packed_tokens")
+            window = event.meta.get("window")
+            occupancy = event.meta.get("occupancy")
+            if occupancy:
+                self.query_one("#status", StatusBar).update_status(state=str(occupancy))
+            elif packed is not None and window:
+                from clis.agent.prefill_progress import format_occupancy
+
+                self.query_one("#status", StatusBar).update_status(
+                    state=format_occupancy(int(packed), int(window))
+                )
+            return
+        if event.type == "notice":
+            messages.add_message("system", event.content)
+            return
+        if event.type == "permission":
+            self._open_permission(event)
             return
         if event.type == "thinking":
             if event.meta.get("prompt_tokens") or self._thinking_hidden():
@@ -1025,12 +1268,21 @@ class ClisApp(App):
         if event.type == "tool_start":
             messages.seal_stream()
             params = event.meta.get("params")
+            shown = dict(params) if isinstance(params, dict) else {}
+            preview = event.meta.get("preview")
+            if preview:
+                shown["_preview"] = preview
             messages.begin_tool(
                 str(event.meta.get("tool") or "tool"),
-                params if isinstance(params, dict) else {},
+                shown,
+            )
+            self.query_one("#status", StatusBar).update_status(
+                state=f"tool {event.meta.get('tool') or 'tool'}"
             )
         elif event.type == "tool_result":
             messages.finish_tool(event.content, bool(event.meta.get("success", True)))
+            if event.meta.get("tool") == "todo_write":
+                self._refresh_prompt_tags()
         elif event.type == "done":
             messages.finish_stream("assistant", event.content)
             timing = event.meta.get("timing")
@@ -1040,8 +1292,18 @@ class ClisApp(App):
             messages.add_message("error", event.content)
         elif event.type == "cancelled":
             messages.add_message("system", event.content)
+            leftover = []
+            while True:
+                try:
+                    leftover.append(self.agent.followups.get_nowait())
+                except Exception:
+                    break
+            if leftover:
+                messages.add_message("system", "Dropped a queued follow-up.")
         elif event.type == "warning":
             messages.add_message("system", event.content)
+        elif event.type == "text" and event.meta.get("role") == "user":
+            messages.add_message("user", event.content)
         elif event.type == "text" and event.meta.get("role") != "user":
             messages.add_message("assistant", event.content)
 
