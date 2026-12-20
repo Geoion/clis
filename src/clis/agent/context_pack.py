@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import uuid
 from pathlib import Path
+from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from clis.agent.providers.chat_types import ChatMessage, ToolCall
@@ -28,6 +29,26 @@ logger = logging.getLogger(__name__)
 KEEP_RECENT_TOOL_BODIES = 3
 TOOL_STUB_CHARS = 1500
 TAIL_MESSAGES = 6
+
+
+@dataclass
+class PackReport:
+    """What one packing pass changed."""
+
+    microcompacted: int = 0
+    zero_call: bool = False
+    full_compact: bool = False
+
+    def notices(self) -> List[str]:
+        notes: List[str] = []
+        if self.microcompacted:
+            noun = "result" if self.microcompacted == 1 else "results"
+            notes.append(f"Shortened {self.microcompacted} older tool {noun}.")
+        if self.zero_call and not self.full_compact:
+            notes.append("Compacted older turns. Recent messages stay intact.")
+        if self.full_compact:
+            notes.append("Rewrote older history into a summary.")
+        return notes
 
 SUMMARIZE = Callable[[str], str]
 
@@ -119,6 +140,7 @@ def titled_tool_block(
         title += f" path={path}"
     if artifact_id:
         title += f" artifact={artifact_id}"
+        title += f" read=artifact:{artifact_id}"
     body = head_tail(content, max_chars=max_chars)
     return f"{title}\n{body}"
 
@@ -152,6 +174,7 @@ def _title(tool_name: str, artifact_id: str, success: Optional[bool], path: str)
         title += f" path={path}"
     if artifact_id:
         title += f" artifact={artifact_id}"
+        title += f" read=artifact:{artifact_id}"
     return title
 
 
@@ -414,6 +437,7 @@ def prepare_conversation(
     task_text: str,
     store: ArtifactStore,
     summarize: Optional[SUMMARIZE] = None,
+    report: Optional[PackReport] = None,
 ) -> List[ChatMessage]:
     """Microcompact, then compact further only when the estimate crosses the line.
 
@@ -435,10 +459,14 @@ def prepare_conversation(
         logger.warning("Native context pack failed", exc_info=True)
         stage = None
     if stage is None:
-        return _prepare_python(session_messages, actual_window, task_text, store, summarize)
+        return _prepare_python(
+            session_messages, actual_window, task_text, store, summarize, report
+        )
 
     for action in stage["actions"]:
         _apply_micro_action(session_messages[int(action["index"])], store, action)
+    if report is not None:
+        report.microcompacted = len(stage["actions"])
     chat = session_to_chat(session_messages)
     limit = compact_threshold(actual_window)
     if estimate_messages(chat) <= limit:
@@ -446,6 +474,8 @@ def prepare_conversation(
 
     user_texts = _user_texts(chat)
     chat = _apply_message_sequence(session_messages, stage["sequence"])
+    if report is not None:
+        report.zero_call = True
     if estimate_messages(chat) <= limit or summarize is None:
         session_messages[:] = chat_to_messages(chat)
         return chat
@@ -453,6 +483,8 @@ def prepare_conversation(
     chat = full_compact(chat, summarize)
     chat = _pin_user_texts(chat, user_texts)
     session_messages[:] = chat_to_messages(chat)
+    if report is not None:
+        report.full_compact = True
     return chat
 
 
@@ -462,9 +494,12 @@ def _prepare_python(
     task_text: str,
     store: ArtifactStore,
     summarize: Optional[SUMMARIZE] = None,
+    report: Optional[PackReport] = None,
 ) -> List[ChatMessage]:
     """Python fallback for :func:`prepare_conversation`."""
-    microcompact_messages(session_messages, store)
+    compacted = microcompact_messages(session_messages, store)
+    if report is not None:
+        report.microcompacted = compacted
     chat = session_to_chat(session_messages)
     limit = compact_threshold(actual_window)
     if estimate_messages(chat) <= limit:
@@ -473,6 +508,8 @@ def _prepare_python(
     # Captured before zero-call folds user turns into an assistant summary.
     user_texts = _user_texts(chat)
     chat = zero_call_compact(chat, task_text)
+    if report is not None:
+        report.zero_call = True
     if estimate_messages(chat) <= limit or summarize is None:
         session_messages[:] = chat_to_messages(chat)
         return chat
@@ -480,6 +517,8 @@ def _prepare_python(
     chat = full_compact(chat, summarize)
     chat = _pin_user_texts(chat, user_texts)
     session_messages[:] = chat_to_messages(chat)
+    if report is not None:
+        report.full_compact = True
     return chat
 
 
