@@ -60,6 +60,14 @@ def tool_body_lines(args: Optional[Dict[str, Any]]) -> List[str]:
     return lines
 
 
+def _diff_line(line: str) -> Text:
+    if line.startswith("+") and not line.startswith("+++"):
+        return Text(line, style=Style(color="green"))
+    if line.startswith("-") and not line.startswith("---"):
+        return Text(line, style=Style(color="red"))
+    return Text(line)
+
+
 def render_tool_text(
     name: str,
     args: Optional[Dict[str, Any]],
@@ -80,9 +88,13 @@ def render_tool_text(
     else:
         footer = label
     body = (output or "").splitlines()
+    preview = str((args or {}).get("_preview") or "")
+    body_lines = [Text(line) for line in tool_body_lines({k: v for k, v in (args or {}).items() if k != "_preview"})]
+    if preview:
+        body_lines.extend(_diff_line(line) for line in preview.splitlines())
     return render_output_frame(
         title=label,
-        body=[Text(line) for line in tool_body_lines(args)],
+        body=body_lines,
         output_lines=[] if pending else body,
         footer=footer,
         width=width,
