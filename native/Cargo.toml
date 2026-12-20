@@ -1,6 +1,6 @@
 [package]
 name = "clis-native"
-version = "0.2.4"
+version = "0.2.5"
 edition = "2021"
 description = "Native search, listing, and context packing for CLIS"
 license = "Apache-2.0"
