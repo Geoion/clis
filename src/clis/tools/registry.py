@@ -84,6 +84,7 @@ def get_all_tools():
     from clis.tools.builtin import (
         ListFilesTool, ReadFileTool, ExecuteCommandTool,
     )
+    from clis.tools.todo_write import TodoWriteTool
     
     # Filesystem tools
     from clis.tools.filesystem.write_file import WriteFileTool
@@ -117,7 +118,7 @@ def get_all_tools():
     
     return [
         # Builtin
-        ListFilesTool(), ReadFileTool(), ExecuteCommandTool(),
+        ListFilesTool(), ReadFileTool(), ExecuteCommandTool(), TodoWriteTool(),
         
         # Filesystem (17 tools)
         WriteFileTool(), EditFileTool(), DeleteFileTool(),
