@@ -3,10 +3,10 @@ Edit file tool - precise file editing using diff mode.
 """
 
 import difflib
-from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional, Tuple
 
 from clis.tools.base import Tool, ToolResult
+from clis.tools.workspace import resolve_path
 from clis.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -81,7 +81,7 @@ class EditFileTool(Tool):
             ToolResult with success status and diff output
         """
         try:
-            path_obj = Path(path).expanduser()
+            path_obj = resolve_path(path)
             
             # Check if file exists
             if not path_obj.exists():
@@ -116,8 +116,29 @@ class EditFileTool(Tool):
                     error="old_content is empty. Include the exact lines to replace.",
                 )
 
-            # Check if old_content exists
-            if old_content not in original_content:
+            matched, aligned = _match_span(original_content, old_content)
+            if matched is None:
+                if aligned == "ambiguous":
+                    lines = _occurrence_lines(original_content, old_content)
+                    shown = ", ".join(str(number) for number in lines[:8])
+                    extra = f" Lines: {shown}." if shown else ""
+                    return ToolResult(
+                        success=False,
+                        output="",
+                        error=(
+                            f"Old content appears more than once in {path}."
+                            f"{extra} Include more context to make it unique."
+                        ),
+                    )
+                if aligned == "whitespace":
+                    return ToolResult(
+                        success=False,
+                        output="",
+                        error=(
+                            f"Old content in {path} differs only by whitespace, "
+                            "and that looser span is not unique."
+                        ),
+                    )
                 hint = _locate_hint(original_content, old_content)
                 return ToolResult(
                     success=False,
@@ -128,18 +149,9 @@ class EditFileTool(Tool):
                         + hint
                     ),
                 )
-            
-            # Check uniqueness
-            occurrences = original_content.count(old_content)
-            if occurrences > 1:
-                return ToolResult(
-                    success=False,
-                    output="",
-                    error=f"Old content appears {occurrences} times in the file. It must be unique for safe editing. Please include more context to make it unique."
-                )
-            
-            # Perform replacement
-            new_file_content = original_content.replace(old_content, new_content, 1)
+
+            new_file_content = original_content.replace(matched, new_content, 1)
+            whitespace_aligned = aligned == "aligned"
             
             # Check if anything actually changed
             if new_file_content == original_content:
@@ -172,6 +184,8 @@ class EditFileTool(Tool):
                 
                 output = f"File edited successfully: {path}\n\n"
             
+            if whitespace_aligned:
+                output += "Whitespace was aligned to the unique matching span.\n\n"
             output += f"Changes: +{lines_added} -{lines_removed} lines\n\n"
             output += diff_output
             
@@ -201,6 +215,48 @@ class EditFileTool(Tool):
                 error=f"Error editing file: {str(e)}"
             )
     
+def _normalize_ws(text: str) -> str:
+    unified = text.replace("\r\n", "\n").replace("\r", "\n")
+    return "\n".join(line.rstrip() for line in unified.split("\n")).strip("\n")
+
+
+def _occurrence_lines(original: str, needle: str) -> List[int]:
+    lines: List[int] = []
+    start = 0
+    while needle:
+        index = original.find(needle, start)
+        if index < 0:
+            break
+        lines.append(original.count("\n", 0, index) + 1)
+        start = index + max(1, len(needle))
+    return lines
+
+
+def _match_span(original: str, old_content: str) -> Tuple[Optional[str], str]:
+    """Return the span to replace and how it was found."""
+    count = original.count(old_content)
+    if count == 1:
+        return old_content, "exact"
+    if count > 1:
+        return None, "ambiguous"
+    target = _normalize_ws(old_content)
+    if not target:
+        return None, "missing"
+    original_lines = original.splitlines(keepends=True)
+    needle_lines = old_content.splitlines()
+    width = max(1, len(needle_lines))
+    hits: List[str] = []
+    for index in range(0, max(0, len(original_lines) - width + 1)):
+        chunk = "".join(original_lines[index : index + width])
+        if _normalize_ws(chunk) == target:
+            hits.append(chunk)
+    if len(hits) == 1:
+        return hits[0], "aligned"
+    if len(hits) > 1:
+        return None, "whitespace"
+    return None, "missing"
+
+
 def _locate_hint(original: str, old_content: str) -> str:
     """Point at a nearby line when the span missed because of whitespace."""
     tokens = [part for part in old_content.split() if len(part) >= 4]
