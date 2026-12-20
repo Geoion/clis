@@ -124,6 +124,10 @@ class ConfigManager:
                 if "api" in data and "key" in data["api"]:
                     data["api"]["key"] = self._expand_env_vars(data["api"]["key"])
                 self._llm_config = LLMConfig(**data)
+                if self._llm_config.provider == "strata":
+                    from clis.agent.runtime_ctl import align_strata_launch
+
+                    align_strata_launch(self._llm_config)
         return self._llm_config
 
     def load_safety_config(self) -> SafetyConfig:
@@ -208,6 +212,10 @@ class ConfigManager:
         if model:
             config.model.name = model
             config.runtime.model = model
+        if provider == "strata":
+            from clis.agent.runtime_ctl import align_strata_launch
+
+            align_strata_launch(config)
         if base_url:
             config.api.base_url = base_url
         if api_key:
