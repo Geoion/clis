@@ -125,6 +125,61 @@ def zero_call_compact(
     return module.zero_call_compact(messages, task_text, tail_messages)
 
 
+def clear_walk_cache() -> None:
+    """Drop the native walk index when the extension is loaded."""
+    module = native_module()
+    if module is None or not hasattr(module, "clear_walk_cache"):
+        return
+    module.clear_walk_cache()
+
+
+def walk_cache_hits() -> int:
+    """How many native walks reused the session index."""
+    module = native_module()
+    if module is None or not hasattr(module, "walk_cache_hits"):
+        return 0
+    return int(module.walk_cache_hits())
+
+
+def load_tokenizer(path: str) -> bool:
+    """Load a HuggingFace tokenizer file into the native module."""
+    module = native_module()
+    if module is None or not hasattr(module, "load_tokenizer"):
+        return False
+    try:
+        module.load_tokenizer(path)
+    except Exception:
+        return False
+    return True
+
+
+def clear_tokenizer() -> None:
+    module = native_module()
+    if module is None or not hasattr(module, "clear_tokenizer"):
+        return
+    module.clear_tokenizer()
+
+
+def tokenizer_loaded() -> bool:
+    module = native_module()
+    if module is None or not hasattr(module, "tokenizer_loaded"):
+        return False
+    return bool(module.tokenizer_loaded())
+
+
+def count_tokens(text: str) -> int | None:
+    """Native token count, or None when no tokenizer is loaded."""
+    module = native_module()
+    if module is None or not hasattr(module, "count_tokens"):
+        return None
+    if hasattr(module, "tokenizer_loaded") and not module.tokenizer_loaded():
+        return None
+    try:
+        return int(module.count_tokens(text))
+    except Exception:
+        return None
+
+
 def local_stage(
     messages: list[dict[str, Any]],
     task_text: str,
