@@ -1,5 +1,5 @@
 """
-Warp-style context tags above the input (branch, path, env, version, …).
+Warp-style context tags above the input (branch, path, model).
 
 Pills use ANSI semantic styles so they stay readable on transparent light/dark
 backgrounds — avoid opaque hex ``on`` colors.
@@ -8,9 +8,7 @@ backgrounds — avoid opaque hex ``on`` colors.
 from __future__ import annotations
 
 import os
-import platform
 import subprocess
-import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional
@@ -18,8 +16,6 @@ from typing import List, Optional
 from textual.app import ComposeResult
 from textual.containers import Horizontal
 from textual.widgets import Static
-
-from clis import __version__ as CLIS_VERSION
 
 
 @dataclass
@@ -94,25 +90,13 @@ def _short_path(cwd: str) -> str:
     return str(path)
 
 
-def _python_env_label() -> str:
-    """Prefer venv/conda name + short Python version."""
-    # Prefer venv name when VIRTUAL_ENV is set
-    venv = os.environ.get("VIRTUAL_ENV") or os.environ.get("CONDA_DEFAULT_ENV")
-    py = f"{sys.version_info.major}.{sys.version_info.minor}"
-    if venv:
-        name = Path(venv).name
-        if name in ("venv", ".venv", "env", ".env"):
-            name = Path(venv).parent.name
-        return f"{name} · py{py}"
-    return f"py{py}"
-
-
 def collect_context_tags(
     cwd: Optional[str] = None,
     model: Optional[str] = None,
     session_id: Optional[str] = None,
 ) -> List[ContextTag]:
     """Gather context tags for the prompt strip."""
+    del session_id
     cwd = cwd or os.getcwd()
     tags: List[ContextTag] = []
 
@@ -121,20 +105,10 @@ def collect_context_tags(
         tags.append(ContextTag("branch", "⎇", branch, tone="success"))
 
     tags.append(ContextTag("path", "", _short_path(cwd), tone="accent"))
-    tags.append(ContextTag("env", "", _python_env_label(), tone="warning"))
-    tags.append(ContextTag("version", "clis", CLIS_VERSION, tone="purple"))
 
     if model:
         short_model = model if len(model) <= 28 else model[:25] + "…"
         tags.append(ContextTag("model", "", short_model, tone="muted"))
-
-    system = platform.system().lower()
-    if system == "darwin":
-        system = "macos"
-    tags.append(ContextTag("os", "", system, tone="muted"))
-
-    if session_id:
-        tags.append(ContextTag("session", "sess", session_id[:8], tone="muted"))
 
     return tags
 
@@ -143,7 +117,7 @@ class PromptTags(Horizontal):
     """
     Warp-style input prompt tags above the composer.
 
-    Shows branch, cwd, Python/env, CLIS version, model, OS as pills.
+    Shows branch, cwd, and model as pills.
     """
 
     DEFAULT_CSS = """
