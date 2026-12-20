@@ -1,12 +1,12 @@
 # CLIS
 
-Local coding agent for Ollama, Strata, and Unsloth.
+Local coding agent for Ollama, Strata, Unsloth, and llama.cpp.
 
 [![Python Version](https://img.shields.io/badge/python-3.8%2B-blue)](https://www.python.org/downloads/)
 [![License](https://img.shields.io/badge/license-Apache%202.0-green)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.2.4-orange)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.2.5-orange)](CHANGELOG.md)
 
-CLIS runs against a local LLM on this machine: Ollama, Strata, or Unsloth.
+CLIS runs against a local LLM on this machine: Ollama, Strata, Unsloth, or llama.cpp.
 
 `clis` opens a Textual TUI. `clis -p "query"` runs one headless turn for scripts. `--resume` and `--continue` reopen a session. Git and Docker are markdown skills; the model runs them with a shell command.
 
@@ -35,13 +35,15 @@ scripts/dev-install.sh
 ## First run
 
 ```bash
-# Looks for ollama, strata, and unsloth on PATH.
+# Looks for ollama, strata, unsloth, and llama-server on PATH.
 # Lists models already loaded by a running server. Nothing is launched.
+# If Ollama or llama.cpp is missing, init asks whether to install it.
 clis init
 
 clis init --provider ollama
 clis init --provider strata
 clis init --provider unsloth
+clis init --provider llamacpp
 
 clis
 clis --continue
@@ -76,8 +78,9 @@ The composer stays on the agent. On open, CLIS is drawn one letter at a time, th
 | Back one level | Esc |
 | Type a custom value | Choose `other`, type it, then Enter |
 | Close the selector | Esc on the first level. The composer comes back empty |
-| Cancel turn | Esc, once the selector is closed |
-| Clear the draft | Ctrl+C |
+| Cancel turn | Esc, once the selector is closed. Ctrl+C also cancels a running turn |
+| Mention a file | Type `@`, then choose a path |
+| Clear the draft | Ctrl+C when no turn is running |
 | Quit | Ctrl+D, or Ctrl+C again when the draft is empty. `/exit` |
 | Hide thinking | Ctrl+T toggles `model.hide_thinking` |
 | Thinking level | Shift+Tab cycles off / low / medium / high |
@@ -89,8 +92,8 @@ Slash commands:
 | Command | What it does |
 |---------|----------------|
 | `/model` | Show or set the model name |
-| `/runtime` | `ollama`, `strata`, or `unsloth` |
-| `/context` | Set the context size, for example `256k`. Add `--restart` to relaunch Strata or Unsloth |
+| `/runtime` | Switch `ollama`, `strata`, `unsloth`, or `llamacpp`. Also `install`, `upgrade`, `start`, `stop`, and `models` |
+| `/context` | Set the context size, for example `256k`. Add `--restart` to relaunch Strata, Unsloth, or llama.cpp |
 | `/kv` | Strata `--kv`: `q4_0`, `int8`, `k8v4`, `fp16` |
 | `/port` | Local runtime port |
 | `/apply` | Show or run the launch command. `--restart` relaunches |
@@ -100,10 +103,12 @@ Slash commands:
 | `/tree` | Move to an earlier point in this session and keep the other branch |
 | `/session`, `/new`, `/resume` | Current session, a new session, or resume by id |
 | `/clear` | Clear the message view |
+| `/compact` | Compact older history now |
+| `/plan` | Plan mode: read only until you confirm the plan or run `/plan off` |
 | `/doctor`, `/version`, `/help` | Health check, version, command list |
 | `/exit` | Quit |
 
-Choosing `/model` or `/runtime` refreshes that list while the selector stays open. Ollama, Strata, and Unsloth are read from the server that is already running. A failed refresh keeps the previous list. `/model`, `/context`, `/kv`, and `/port` ask whether to relaunch when the runtime is Strata or Unsloth. A finished setting updates the status bar. `/help`, `/version`, `/session`, `/doctor`, and `/config list` show their text in the selector until Esc.
+Choosing `/model` or `/runtime` refreshes that list while the selector stays open. `/model` reads the current runtime's own model list. A failed refresh keeps the previous list. `/model`, `/context`, `/kv`, and `/port` ask whether to relaunch when the runtime is Strata, Unsloth, or llama.cpp. A finished setting updates the status bar. `/help`, `/version`, `/session`, `/doctor`, `/config list`, and runtime actions show their text in the selector until Esc.
 
 `/tree` marks the current path. Choosing a user message puts that text back in the composer, and the next send starts a new branch. Choosing an assistant message or a tool result continues from that point. The other branch stays in the session file.
 
@@ -125,6 +130,13 @@ clis config set <key> <value>
 clis runtime status
 clis runtime plan
 clis runtime apply --restart
+clis runtime install
+clis runtime upgrade
+clis runtime start
+clis runtime stop
+clis runtime models
+clis runtime pull <name>
+clis runtime rm <name>
 clis skill list
 clis skill create "skill-name"
 clis memory list
@@ -137,7 +149,7 @@ Sessions are stored under `~/.clis/sessions/`. Each session keeps a task note th
 
 ## Tools
 
-The model sees six tools:
+The model sees seven tools:
 
 - `read_file`
 - `grep`
@@ -145,10 +157,13 @@ The model sees six tools:
 - `edit_file`
 - `write_file`
 - `execute_command`
+- `todo_write`
 
-Git and Docker are not separate tools. If the query mentions them, the matching skill in `skills/git.md` or `skills/docker.md` is appended, and the model uses `execute_command`. Other markdown skills can be added with `clis skill`.
+Git and Docker are not separate tools. If the query mentions them, the matching skill in `skills/git.md` or `skills/docker.md` is appended, and the model uses `execute_command`. Other markdown skills in the built-in folder or `~/.clis/skills` are appended when the query matches the skill name. `clis skill` can add more.
 
-`execute_command` runs the shell command directly. The TUI does not ask for confirmation, and the blacklist / risk score in `~/.clis/config/safety.yaml` is not applied on this path. Read the command in the transcript before you rely on the result.
+The TUI asks before `write_file`, `edit_file`, and `execute_command`. Allow once, allow that tool for the session, or deny. `/settings` can change `permission_mode` to `accept_edits`, `bypass`, or `plan`. Commands that match the blacklist in `~/.clis/config/safety.yaml` fail without asking. `clis -p` still runs without a confirmation prompt.
+
+`read_file` can reopen a compacted tool result with `artifact:<id>`. Relative paths resolve against the session directory.
 
 ## Configuration
 
@@ -157,12 +172,15 @@ ollama pull qwen4
 clis init --provider ollama
 ```
 
-Strata and Unsloth:
+Strata, Unsloth, and llama.cpp:
 
 ```bash
 clis init --provider strata
 clis init --provider unsloth
+clis init --provider llamacpp
 ```
+
+`clis runtime install` prints the install command and asks before running it. On macOS, Ollama and llama.cpp use Homebrew. An existing Ollama.app is left in place. Strata uses `strata install` and `strata update`. Unsloth is not installed by CLIS. `clis runtime stop` only stops a process CLIS started. Model names stay in each runtime's own form: an Ollama tag, a Strata id, or a llama.cpp `user/repo:quant`.
 
 Context size is in `~/.clis/config/llm.yaml`, or `/context 256k` in the TUI. A launch-scoped change relaunches the server only after `--restart`.
 
@@ -175,7 +193,7 @@ model:
     desired_window: 262144
 ```
 
-Long sessions compact older history: tool output is shortened first, and older turns can be summarized when that is still over the window. Context estimates use the running model's tokenizer when that tokenizer can be read, and the character estimate otherwise. `grep`, `list_files`, and that packing use the `clis_native` extension when it is installed. Repeated listings in one process reuse the last walk until a directory changes. `CLIS_NATIVE=0` keeps the Python path. `clis doctor` prints which one is active.
+Long sessions compact older history: tool output is shortened first, and older turns can be summarized when that is still over the window. The status bar shows prompt-read progress, packed occupancy, and a short note when history is compacted. `/compact` runs that packing immediately. Context estimates use the running model's tokenizer when that tokenizer can be read, and the character estimate otherwise. `grep`, `list_files`, and that packing use the `clis_native` extension when it is installed. Repeated listings in one process reuse the last walk until a directory changes. `CLIS_NATIVE=0` keeps the Python path. `clis doctor` prints which one is active.
 
 `clis --debug` or `CLIS_TIMING=1` prints startup time and per-turn pack, model, and tool time.
 
