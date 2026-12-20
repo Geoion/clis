@@ -117,8 +117,8 @@ class ModelConfig(BaseModel):
 class RuntimeLaunchConfig(BaseModel):
     """Launch parameters, named like the runtime CLI that consumes them.
 
-    Ollama applies ``num_ctx`` on the next request. Strata and Unsloth only
-    pick up ``context`` / ``ctx_size`` when their process is launched again.
+    Ollama applies ``num_ctx`` on the next request. Strata, Unsloth, and
+    llama.cpp only pick up context when their process is launched again.
     """
 
     family: Optional[str] = Field(default=None, description="strata launch --family")
@@ -129,7 +129,7 @@ class RuntimeLaunchConfig(BaseModel):
     kv: Optional[str] = Field(default=None, description="strata launch --kv")
     port: Optional[int] = Field(default=None, description="Server port")
     ctx_size: Optional[int] = Field(
-        default=None, description="unsloth studio run --ctx-size (tokens)"
+        default=None, description="Launch --ctx-size in tokens"
     )
     extra: List[str] = Field(
         default_factory=list,
@@ -156,7 +156,7 @@ class CostConfig(BaseModel):
 class LLMConfig(BaseModel):
     """LLM configuration (llm.yaml)."""
 
-    provider: Literal["ollama", "strata", "unsloth"] = Field(
+    provider: Literal["ollama", "strata", "unsloth", "llamacpp"] = Field(
         default="ollama", description="Local runtime"
     )
     api: APIConfig = Field(default_factory=APIConfig)
