@@ -219,6 +219,13 @@ class Composer(Vertical):
             self.draft = draft
             super().__init__()
 
+    class MentionRequested(Message):
+        """The current token starts with @. The app opens a file list."""
+
+        def __init__(self, prefix: str) -> None:
+            self.prefix = prefix
+            super().__init__()
+
     class CommandQueryChanged(Message):
         """Ask the app to show or hide the slash-command list."""
 
@@ -467,13 +474,15 @@ class Composer(Vertical):
             if self._slash_query() is not None:
                 self.post_message(self.SlashRequested(self.input.text))
                 return
+            mention = self._mention_prefix()
+            if mention is not None:
+                self.post_message(self.MentionRequested(mention))
+                return
             if self.mode == "command":
                 self.post_message(self.CommandQueryChanged(self.input.text, visible=True))
 
     def on_composer_input_submit_request(self, event: ComposerInput.SubmitRequest) -> None:
         event.stop()
-        if self.busy:
-            return
         if self._slash_query() is not None:
             self.post_message(self.SlashRequested(self.input.text))
             return
@@ -517,6 +526,33 @@ class Composer(Vertical):
             self.input.action_cursor_down()
         except Exception:
             pass
+
+    def _mention_prefix(self) -> Optional[str]:
+        """The @token at the end of the draft, without the leading @."""
+        text = self.input.text
+        if not text or text.startswith("/"):
+            return None
+        token = text.rsplit(None, 1)[-1] if text.strip() else ""
+        if token.startswith("@") and "\n" not in token:
+            return token[1:]
+        return None
+
+    def replace_mention(self, path: str) -> None:
+        """Replace the trailing @token with ``path``."""
+        text = self.input.text
+        if "@" not in text:
+            self.input.load_text((text + " " + path).strip())
+            return
+        head, _sep, tail = text.rpartition("@")
+        if tail and any(char.isspace() for char in tail):
+            self.input.load_text(text.rstrip() + " " + path)
+        else:
+            self.input.load_text(head + path)
+        try:
+            self.input.cursor_location = (0, len(self.input.text))
+        except Exception:
+            pass
+        self._sync_placeholder()
 
     def _slash_query(self) -> Optional[str]:
         """The draft when it is a slash command, including any argument."""
