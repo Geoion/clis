@@ -1,8 +1,8 @@
 [package]
 name = "clis-native"
-version = "0.2.2"
+version = "0.2.3"
 edition = "2021"
-description = "Native search and context packing for CLIS"
+description = "Native search, listing, and context packing for CLIS"
 license = "Apache-2.0"
 
 # Point this at the project interpreter before `cargo test` or `maturin develop`.
