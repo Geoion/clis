@@ -59,8 +59,8 @@ def format_wait_status(
     if phase == "writing":
         return "writing"
     if phase == "tool":
-        name = tool or "tool"
-        return f"tool {name}"
+        name = (tool or "").strip()
+        return f"tool {name}" if name else "writing"
     if phase == "reading":
         if prompt_read is not None and prompt_total:
             head = f"reading {format_token_count(prompt_read)}/{format_token_count(prompt_total)}"
@@ -91,10 +91,13 @@ def parse_strata_progress(payload: Any) -> Dict[str, Any]:
     phase = source.get("phase") or payload.get("phase")
     if isinstance(phase, str) and phase:
         found["phase"] = phase
-    for key in ("prompt_read", "prompt_total"):
+    for key in ("prompt_read", "prompt_total", "generated"):
         value = source.get(key)
         if isinstance(value, (int, float)) and value >= 0:
             found[key] = int(value)
+    tool = source.get("tool") or payload.get("tool")
+    if isinstance(tool, str) and tool:
+        found["tool"] = tool
     slots = payload.get("slots")
     if "prompt_total" not in found and isinstance(slots, list) and slots:
         first = slots[0] if isinstance(slots[0], dict) else {}
@@ -102,6 +105,29 @@ def parse_strata_progress(payload: Any) -> Dict[str, Any]:
         if isinstance(total, (int, float)) and total > 0:
             found["prompt_total"] = int(total)
     return found
+
+
+def live_wait_phase(progress: Dict[str, Any]) -> Optional[str]:
+    """Map a Strata live payload to thinking, writing, or tool.
+
+    Prompt-read stays ``None`` so the caller can keep the reading status.
+    Tool-call generation often emits no text deltas, so the live phase is
+    the only signal that the wait has left prefill.
+    """
+    phase = str(progress.get("phase") or "").strip().lower()
+    tool = str(progress.get("tool") or "").strip()
+    generated = progress.get("generated")
+    if "reading" in phase:
+        return None
+    if tool or "tool call" in phase:
+        return "tool"
+    if "think" in phase:
+        return "thinking"
+    if "writ" in phase or "answer" in phase:
+        return "writing"
+    if isinstance(generated, int) and generated > 0:
+        return "thinking"
+    return None
 
 
 def poll_strata_progress(base_url: str, headers: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
