@@ -644,6 +644,208 @@ class TestSearchReplaceTool:
             assert result.success
             assert test_file.read_text() == "foo qux baz\n"
 
+    def test_search_replace_skips_gitignored_files(self, tmp_path):
+        (tmp_path / ".git").mkdir()
+        (tmp_path / ".gitignore").write_text("secret.txt\n", encoding="utf-8")
+        keep = tmp_path / "keep.py"
+        keep.write_text("old value\n", encoding="utf-8")
+        secret = tmp_path / "secret.txt"
+        secret.write_text("old value\n", encoding="utf-8")
+        hidden = tmp_path / ".hidden"
+        hidden.mkdir()
+        (hidden / "skip.py").write_text("old value\n", encoding="utf-8")
+        modules = tmp_path / "node_modules"
+        modules.mkdir()
+        (modules / "dep.py").write_text("old value\n", encoding="utf-8")
+        __import__("subprocess").run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
+
+        result = SearchReplaceTool().execute(
+            pattern="old",
+            replacement="new",
+            path=str(tmp_path),
+            file_pattern="*",
+            dry_run=False,
+        )
+        assert result.success
+        assert keep.read_text(encoding="utf-8") == "new value\n"
+        assert secret.read_text(encoding="utf-8") == "old value\n"
+        assert (hidden / "skip.py").read_text(encoding="utf-8") == "old value\n"
+        assert (modules / "dep.py").read_text(encoding="utf-8") == "old value\n"
+
+    def test_search_replace_regex_capture_group(self, tmp_path):
+        target = tmp_path / "sample.py"
+        target.write_text("foo12 bar\n", encoding="utf-8")
+        result = SearchReplaceTool().execute(
+            pattern=r"foo(\d+)",
+            replacement=r"bar\1",
+            path=str(target),
+            regex=True,
+            dry_run=False,
+        )
+        assert result.success
+        assert target.read_text(encoding="utf-8") == "bar12 bar\n"
+
+    def test_search_replace_max_files_caps_writes(self, tmp_path):
+        first = tmp_path / "a.py"
+        second = tmp_path / "b.py"
+        third = tmp_path / "c.py"
+        for path in (first, second, third):
+            path.write_text("old\n", encoding="utf-8")
+        result = SearchReplaceTool().execute(
+            pattern="old",
+            replacement="new",
+            path=str(tmp_path),
+            file_pattern="*.py",
+            dry_run=False,
+            max_files=1,
+        )
+        assert result.success
+        changed = [path for path in (first, second, third) if path.read_text(encoding="utf-8") == "new\n"]
+        kept = [path for path in (first, second, third) if path.read_text(encoding="utf-8") == "old\n"]
+        assert len(changed) == 1
+        assert len(kept) == 2
+        assert result.metadata["files_modified"] == 1
+        assert result.metadata.get("total_replacements") == 1
+
+
+class TestNativeHotPathParity:
+    def _force_python(self, monkeypatch):
+        monkeypatch.setenv("CLIS_NATIVE", "0")
+        from clis.native import reset_native_cache
+
+        reset_native_cache()
+
+    def test_read_file_native_matches_python(self, tmp_path, monkeypatch):
+        from clis.native import reset_native_cache
+        from clis.tools.builtin import ReadFileTool
+
+        short = tmp_path / "short.txt"
+        short.write_text("alpha\nbeta\n", encoding="utf-8")
+        long = tmp_path / "long.txt"
+        long.write_text("\n".join(f"line {index}" for index in range(12)), encoding="utf-8")
+        huge = tmp_path / "huge.txt"
+        huge.write_text(("x" * 80 + "\n") * 500, encoding="utf-8")
+        binary = tmp_path / "binary.bin"
+        binary.write_bytes(b"\xff\xfe\x00\x01")
+
+        reader = ReadFileTool()
+        native_short = reader.execute(path=str(short))
+        native_lines = reader.execute(path=str(long), max_lines=3)
+        native_huge = reader.execute(path=str(huge))
+        native_binary = reader.execute(path=str(binary))
+
+        self._force_python(monkeypatch)
+        python_short = reader.execute(path=str(short))
+        python_lines = reader.execute(path=str(long), max_lines=3)
+        python_huge = reader.execute(path=str(huge))
+        python_binary = reader.execute(path=str(binary))
+        reset_native_cache()
+
+        assert native_short.output == python_short.output == "alpha\nbeta\n"
+        assert native_lines.output == python_lines.output
+        assert "truncated, showing first 3 lines" in native_lines.output
+        assert native_huge.output == python_huge.output
+        assert "truncated, showing first 400 lines" in native_huge.output
+        assert not native_binary.success and not python_binary.success
+        assert native_binary.error == python_binary.error
+
+    def test_edit_file_trailing_space_aligns_on_both_paths(self, tmp_path, monkeypatch):
+        from clis.native import reset_native_cache
+        from clis.tools.filesystem.edit_file import EditFileTool, _match_span
+
+        original = "hello  \nworld\n"
+        from clis.native import match_span as native_match_span
+
+        native_span = native_match_span(original, "hello\nworld")
+        matched, status = _match_span(original, "hello\nworld")
+        assert native_span is not None
+        assert native_span["status"] == "aligned"
+        assert native_span["span"] == original
+        assert status == "aligned"
+        assert matched == original
+
+        native_file = tmp_path / "native.txt"
+        native_file.write_text(original, encoding="utf-8")
+        native = EditFileTool().execute(
+            path=str(native_file),
+            old_content="hello\nworld",
+            new_content="hi\nworld",
+        )
+        assert native.success
+        assert "Whitespace was aligned" in native.output
+
+        self._force_python(monkeypatch)
+        python_matched, python_status = _match_span(original, "hello\nworld")
+        python_file = tmp_path / "python.txt"
+        python_file.write_text(original, encoding="utf-8")
+        python = EditFileTool().execute(
+            path=str(python_file),
+            old_content="hello\nworld",
+            new_content="hi\nworld",
+        )
+        reset_native_cache()
+        assert python_status == "aligned"
+        assert python_matched == matched
+        assert python.success
+        assert "Whitespace was aligned" in python.output
+        assert native_file.read_text(encoding="utf-8") == python_file.read_text(encoding="utf-8")
+
+    def test_search_replace_native_matches_python(self, tmp_path, monkeypatch):
+        from clis.native import reset_native_cache
+
+        native_dir = tmp_path / "native"
+        python_dir = tmp_path / "python"
+        native_dir.mkdir()
+        python_dir.mkdir()
+        for root in (native_dir, python_dir):
+            (root / "sample.py").write_text("foo12\n", encoding="utf-8")
+
+        native = SearchReplaceTool().execute(
+            pattern=r"foo(\d+)",
+            replacement=r"bar\1",
+            path=str(native_dir / "sample.py"),
+            regex=True,
+            dry_run=False,
+        )
+        self._force_python(monkeypatch)
+        python = SearchReplaceTool().execute(
+            pattern=r"foo(\d+)",
+            replacement=r"bar\1",
+            path=str(python_dir / "sample.py"),
+            regex=True,
+            dry_run=False,
+        )
+        reset_native_cache()
+        assert native.success and python.success
+        assert (native_dir / "sample.py").read_text(encoding="utf-8") == "bar12\n"
+        assert (python_dir / "sample.py").read_text(encoding="utf-8") == "bar12\n"
+        assert native.metadata["total_replacements"] == python.metadata["total_replacements"]
+
+
+class TestFindDefinitionWalk:
+    def test_find_definition_skips_ignored_and_hidden(self, tmp_path):
+        from clis.tools.filesystem.find_definition import FindDefinitionTool
+
+        (tmp_path / ".git").mkdir()
+        (tmp_path / ".gitignore").write_text("ignored.py\n", encoding="utf-8")
+        (tmp_path / "keep.py").write_text("def target_symbol():\n    return 1\n", encoding="utf-8")
+        (tmp_path / "ignored.py").write_text("def target_symbol():\n    return 2\n", encoding="utf-8")
+        hidden = tmp_path / ".hidden"
+        hidden.mkdir()
+        (hidden / "skip.py").write_text("def target_symbol():\n    return 3\n", encoding="utf-8")
+        modules = tmp_path / "node_modules"
+        modules.mkdir()
+        (modules / "dep.py").write_text("def target_symbol():\n    return 4\n", encoding="utf-8")
+        __import__("subprocess").run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
+
+        result = FindDefinitionTool().execute(symbol="target_symbol", path=str(tmp_path))
+        assert result.success
+        files = [item["file"] for item in result.metadata["results"]]
+        assert any(path.endswith("keep.py") for path in files)
+        assert not any("ignored.py" in path for path in files)
+        assert not any("skip.py" in path for path in files)
+        assert not any("dep.py" in path for path in files)
+
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
