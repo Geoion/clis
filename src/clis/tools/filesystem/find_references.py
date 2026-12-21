@@ -120,12 +120,10 @@ class FindReferencesTool(Tool):
             if path_obj.is_file():
                 files_to_search = [path_obj]
             else:
-                if file_pattern:
-                    files_to_search = list(path_obj.rglob(file_pattern))
-                else:
-                    files_to_search = []
-                    for pattern in default_patterns:
-                        files_to_search.extend(path_obj.rglob(pattern))
+                from clis.tools.filesystem.walk import walk_files
+
+                pattern = file_pattern or ",".join(default_patterns)
+                files_to_search = walk_files(path_obj, pattern, True)
             
             for file_path in files_to_search:
                 if not file_path.is_file():
