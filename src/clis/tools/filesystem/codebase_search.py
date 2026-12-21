@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from clis.tools.base import Tool, ToolResult
+from clis.tools.workspace import resolve_path
 from clis.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -109,18 +110,15 @@ class CodebaseSearchTool(Tool):
                               '*.cpp', '*.c', '*.h', '*.go', '*.rs', '*.rb', '*.php']
             
             for target_dir in target_directories:
-                path_obj = Path(target_dir).expanduser()
+                path_obj = resolve_path(target_dir)
                 
                 if not path_obj.exists():
                     continue
                 
-                # Collect files
-                if file_pattern:
-                    files_to_search = list(path_obj.rglob(file_pattern))
-                else:
-                    files_to_search = []
-                    for pattern in default_patterns:
-                        files_to_search.extend(path_obj.rglob(pattern))
+                from clis.tools.filesystem.walk import walk_files
+
+                pattern = file_pattern or ",".join(default_patterns)
+                files_to_search = walk_files(path_obj, pattern, True)
                 
                 for file_path in files_to_search:
                     if not file_path.is_file():
