@@ -146,11 +146,22 @@ class SessionAgent:
             ):
                 self._emit(event)
                 yield event
+                if event.type in (
+                    "tool_start",
+                    "tool_result",
+                    "stats",
+                    "notice",
+                    "done",
+                    "error",
+                    "cancelled",
+                ):
+                    self.session_manager.save(self.session)
         except Exception as exc:
             logger.exception("Local turn failed")
             yield from self._fail(str(exc))
             return
-        self.session_manager.save(self.session)
+        finally:
+            self.session_manager.save(self.session)
 
     def run_turn(self, user_query: str) -> Generator[AgentEvent, None, None]:
         """
