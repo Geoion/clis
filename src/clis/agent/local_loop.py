@@ -36,6 +36,7 @@ from clis.agent.prefill_progress import (
     POLL_SECONDS,
     format_occupancy,
     format_wait_status,
+    live_wait_phase,
     poll_strata_progress,
 )
 from clis.agent.providers.chat_types import ChatMessage, ChatResult, ToolCall
@@ -721,6 +722,7 @@ class LocalToolLoop:
                 result = None
                 effort = step_reasoning_effort(configured, step)
                 model_started = time.perf_counter()
+                occupancy["packed"] = estimate_messages(conversation)
                 yield status_event("reading")
                 for event in self._stream_step(
                     provider,
@@ -800,7 +802,9 @@ class LocalToolLoop:
                 )
 
                 if not result.tool_calls:
-                    reminder = guard.stop_steer()
+                    answer = (result.content or result.reasoning or "").strip()
+                    # The fail steer already allows a short blocker reply.
+                    reminder = None if answer else guard.stop_steer()
                     if reminder is not None:
                         pending = reminder
                         continue
@@ -831,11 +835,6 @@ class LocalToolLoop:
                             content=f"Calling {call.name}",
                             meta={"tool": call.name, "params": call.arguments},
                         )
-                        yield AgentEvent(
-                            type="tool_result",
-                            content=blocked[0],
-                            meta={"tool": call.name, "success": False},
-                        )
                         tool_message = ChatMessage(
                             role="tool",
                             content=blocked[0],
@@ -847,6 +846,11 @@ class LocalToolLoop:
                             "tool",
                             blocked[0],
                             meta={"tool": call.name, "tool_call_id": call.id, "success": False},
+                        )
+                        yield AgentEvent(
+                            type="tool_result",
+                            content=blocked[0],
+                            meta={"tool": call.name, "success": False},
                         )
                     continue
 
@@ -906,11 +910,6 @@ class LocalToolLoop:
                             path=path,
                             max_chars=quality_chars,
                         )
-                    yield AgentEvent(
-                        type="tool_result",
-                        content=stored[:4000],
-                        meta={"tool": call.name, "success": success, "artifact_id": artifact_id},
-                    )
                     tool_message = ChatMessage(
                         role="tool",
                         content=stored,
@@ -930,8 +929,14 @@ class LocalToolLoop:
                         meta["original_chars"] = len(output)
                         meta["capped"] = True
                     session.add_message("tool", stored, meta=meta)
+                    yield AgentEvent(
+                        type="tool_result",
+                        content=stored[:4000],
+                        meta={"tool": call.name, "success": success, "artifact_id": artifact_id},
+                    )
                     failed = failed or not success
                 guard.after_batch(batch, failed=failed)
+                occupancy["packed"] = estimate_messages(conversation)
 
                 follow = _drain_followups(self.followups)
                 for text in follow:
@@ -1035,6 +1040,7 @@ class LocalToolLoop:
         saw_token = False
         streamed_thinking = False
         announced_phase = ""
+        last_wait = ""
         result = None
         headers = {}
         if getattr(config.api, "key", None):
@@ -1051,20 +1057,35 @@ class LocalToolLoop:
                         "packed_tokens": occupancy["packed"],
                         "window": occupancy["window"],
                     }
+                    phase = "reading"
+                    tool_name = ""
                     if config.provider == "strata":
                         progress = poll_strata_progress(config.api.base_url or "", headers)
                         if "prompt_read" in progress:
                             extra["prompt_read"] = progress["prompt_read"]
                         if "prompt_total" in progress:
                             extra["prompt_total"] = progress["prompt_total"]
-                    text = format_wait_status(phase="reading", **{
-                        "packed_tokens": extra["packed_tokens"],
-                        "window": extra["window"],
-                        "elapsed_s": extra["elapsed_s"],
-                        "prompt_read": extra.get("prompt_read"),
-                        "prompt_total": extra.get("prompt_total"),
-                    })
-                    yield AgentEvent(type="status", content=text, meta={"phase": "reading", **extra})
+                        live_phase = live_wait_phase(progress)
+                        if live_phase:
+                            phase = live_phase
+                            tool_name = str(progress.get("tool") or "")
+                    text = format_wait_status(
+                        phase=phase,
+                        packed_tokens=extra["packed_tokens"],
+                        window=extra["window"],
+                        elapsed_s=extra["elapsed_s"],
+                        prompt_read=extra.get("prompt_read"),
+                        prompt_total=extra.get("prompt_total"),
+                        tool=tool_name,
+                    )
+                    if text != last_wait:
+                        last_wait = text
+                        announced_phase = phase
+                        yield AgentEvent(
+                            type="status",
+                            content=text,
+                            meta={"phase": phase, "tool": tool_name, **extra},
+                        )
                 continue
             if kind == "end":
                 break
@@ -1104,6 +1125,14 @@ class LocalToolLoop:
                     meta={"stream": "delta"},
                 )
             if piece.seal:
+                saw_token = True
+                if announced_phase not in ("writing", "tool"):
+                    announced_phase = "writing"
+                    yield AgentEvent(
+                        type="status",
+                        content="writing",
+                        meta={"phase": "writing", "packed_tokens": occupancy["packed"], "window": occupancy["window"]},
+                    )
                 yield AgentEvent(type="stream", meta={"stream": "seal"})
         yield AgentEvent(
             type="result",
