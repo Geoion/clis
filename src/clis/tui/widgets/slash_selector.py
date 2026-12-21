@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Optional
-
+from rich.style import Style
+from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical, VerticalScroll
@@ -19,6 +19,8 @@ from clis.tui.commands import (
     search_slash,
     split_slash_draft,
 )
+from clis.tui.shell_highlight import highlight_shell_command
+from clis.tui.widgets.transcript import render_diff_preview
 
 
 class SlashSelector(Vertical):
@@ -63,6 +65,10 @@ class SlashSelector(Vertical):
     }
     SlashSelector.-view #selector-body {
         display: block;
+    }
+    SlashSelector.-preview #selector-body {
+        display: block;
+        max-height: 8;
     }
     SlashSelector #selector-footer {
         height: auto;
@@ -120,12 +126,14 @@ class SlashSelector(Vertical):
         self._choice_title = ""
         self._choice_question = ""
         self.choice_kind = ""
+        self._preview = ""
+        self._preview_command = False
 
     def compose(self) -> ComposeResult:
         yield Static("", id="selector-title")
         yield Static("", id="selector-draft")
-        yield VerticalScroll(Static("", id="selector-lines"), id="selector-options")
         yield VerticalScroll(Static("", id="selector-body-text"), id="selector-body")
+        yield VerticalScroll(Static("", id="selector-lines"), id="selector-options")
         yield Static("", id="selector-footer")
 
     @property
@@ -182,9 +190,12 @@ class SlashSelector(Vertical):
         self._note = ""
         self._choice_rows = []
         self.choice_kind = ""
+        self._preview = ""
+        self._preview_command = False
         self._draft = text
         self.add_class("-open")
         self.remove_class("-view")
+        self.remove_class("-preview")
         self._refresh(reset_index=True)
         self.focus()
 
@@ -198,8 +209,11 @@ class SlashSelector(Vertical):
         self._note = ""
         self._choice_rows = []
         self.choice_kind = ""
+        self._preview = ""
+        self._preview_command = False
         self.remove_class("-open")
         self.remove_class("-view")
+        self.remove_class("-preview")
         self.post_message(self.LiveChanged("", visible=False))
         self.post_message(self.Closed())
 
@@ -221,6 +235,8 @@ class SlashSelector(Vertical):
         rows: list[SlashCompletion],
         *,
         kind: str,
+        preview: str = "",
+        preview_command: bool = False,
     ) -> None:
         """Show a fixed choice list that is not a slash command."""
         self._open = True
@@ -232,13 +248,19 @@ class SlashSelector(Vertical):
         self._choice_question = question
         self._choice_rows = list(rows)
         self.choice_kind = kind
+        self._preview = preview
+        self._preview_command = preview_command
         self._draft = ""
         self._matches = list(rows)
         self._index = 0
         self._missing = False
-        self._menu = SlashMenu(title=title, question=question)
+        self._menu = SlashMenu(title=title, question=question, rows=list(rows))
         self.add_class("-open")
         self.remove_class("-view")
+        if preview:
+            self.add_class("-preview")
+        else:
+            self.remove_class("-preview")
         self._paint()
         self.focus()
 
@@ -305,7 +327,9 @@ class SlashSelector(Vertical):
                 self._draft += character
                 needle = self._draft.lower()
                 self._matches = [
-                    row for row in self._choice_rows if needle in row.label.lower() or needle in row.text.lower()
+                    row
+                    for row in self._choice_rows
+                    if needle in row.label.lower() or needle in row.text.lower()
                 ]
                 self._index = 0
                 self._paint()
@@ -470,12 +494,13 @@ class SlashSelector(Vertical):
         if not reset_index and self._matches:
             previous_name = self._matches[min(self._index, len(self._matches) - 1)].name
         if self.choice_kind:
+            if not self._draft:
+                self._matches = list(self._choice_rows)
             self._menu = SlashMenu(
                 title=self._choice_title,
                 question=self._choice_question,
+                rows=list(self._matches),
             )
-            if not self._draft:
-                self._matches = list(self._choice_rows)
             self._paint()
             return
         if self._custom:
@@ -524,21 +549,38 @@ class SlashSelector(Vertical):
         title.update(header)
         if self._custom:
             draft.update(f"{self._custom_prefix}{self._custom_value}")
+            draft.display = True
         elif self.choice_kind:
             draft.update(self._draft)
+            draft.display = bool(self._draft)
         else:
             draft.update(self._draft)
-        rendered: list[str] = []
-        for index, item in enumerate(self._matches):
-            mark = "›" if index == self._index else " "
-            rendered.append(f"{mark} {item.label:<28} {item.description}")
-        if not rendered and not self._menu.footer_override and not self._custom:
-            rendered.append("  No matching option")
-        lines.update("\n".join(rendered))
+            draft.display = True
+        if self._preview:
+            body.update(self._preview_renderable())
+        rendered: str | Text
+        if self.choice_kind == "permission":
+            rendered = self._permission_choices()
+        else:
+            plain: list[str] = []
+            for index, item in enumerate(self._matches):
+                mark = "›" if index == self._index else " "
+                plain.append(f"{mark} {item.label:<28} {item.description}")
+            if not plain and not self._menu.footer_override and not self._custom:
+                plain.append("  No matching option")
+            rendered = "\n".join(plain)
+        lines.update(rendered)
         row = None
         if self._matches and 0 <= self._index < len(self._matches):
             row = self._matches[self._index]
-        hint = menu_footer(self._menu, row, missing=self._missing)
+        menu = self._menu
+        if self.choice_kind:
+            menu = SlashMenu(
+                title=self._menu.title,
+                question=self._menu.question,
+                rows=list(self._matches),
+            )
+        hint = menu_footer(menu, row, missing=self._missing)
         footer.update(self._note or hint)
 
     def _scroll_highlight(self) -> None:
@@ -551,9 +593,31 @@ class SlashSelector(Vertical):
     def _scroll_page(self, direction: int) -> None:
         if not self.is_mounted:
             return
-        target = "#selector-body" if self._view_body else "#selector-options"
+        target = "#selector-body" if self._view_body or self._preview else "#selector-options"
         pane = self.query_one(target, VerticalScroll)
         if direction < 0:
             pane.scroll_page_up(animate=False)
         else:
             pane.scroll_page_down(animate=False)
+
+    def _preview_renderable(self) -> Text:
+        if self._preview_command:
+            return highlight_shell_command(self._preview, include_prompt=False)
+        return render_diff_preview(self._preview)
+
+    def _permission_choices(self) -> Text:
+        text = Text()
+        if not self._matches:
+            text.append("  No matching option")
+            return text
+        for index, item in enumerate(self._matches):
+            if index:
+                text.append("\n")
+            mark = "›" if index == self._index else " "
+            line = f"{mark} {item.label:<28} {item.description}"
+            if index == self._index:
+                color = "red" if item.name == "deny" else "cyan"
+                text.append(line, style=Style(color=color, bold=True))
+            else:
+                text.append(line)
+        return text
