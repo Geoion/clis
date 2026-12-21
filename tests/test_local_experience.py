@@ -13,6 +13,7 @@ from clis.agent.permissions import needs_confirmation, plan_blocks
 from clis.agent.prefill_progress import (
     format_occupancy,
     format_wait_status,
+    live_wait_phase,
     parse_strata_progress,
 )
 from clis.agent.providers.chat_types import ChatResult
@@ -55,6 +56,22 @@ def test_strata_progress_parse_and_fallback():
     assert parsed["prompt_total"] == 40
     assert parse_strata_progress("nope") == {}
     assert parse_strata_progress({"phase": "reading the prompt"})["phase"] == "reading the prompt"
+    writing = parse_strata_progress(
+        {
+            "live": {
+                "phase": "writing a tool call: write_file",
+                "generated": 1509,
+                "tool": "write_file",
+            }
+        }
+    )
+    assert writing["generated"] == 1509
+    assert writing["tool"] == "write_file"
+    assert live_wait_phase(writing) == "tool"
+    assert live_wait_phase({"phase": "reading the prompt", "prompt_read": 12}) is None
+    assert live_wait_phase({"phase": "answering", "generated": 20}) == "writing"
+    assert format_wait_status(phase="tool", tool="write_file") == "tool write_file"
+    assert format_wait_status(phase="tool") == "writing"
 
 
 def test_token_rate_format_is_unchanged():
@@ -622,6 +639,42 @@ def test_ollama_probe_failure_keeps_desired_window():
 
     config = LLMConfig()
     assert resolve_actual_window(config, None) == resolve_desired_window(config)
+
+
+def test_tool_call_seal_leaves_reading_status(tmp_path: Path, monkeypatch):
+    from clis.agent.providers.chat_types import ToolCall
+    from clis.agent.providers.payloads import ChatPiece
+
+    (tmp_path / "note.txt").write_text("hello\n", encoding="utf-8")
+    session = Session(id="seal1", cwd=str(tmp_path))
+    session.add_message("user", "read note.txt")
+
+    class _SealProvider(_ScriptedProvider):
+        def chat_stream(self, messages, tools=None, think=None, max_tokens=None, stop=None):
+            self.seen.append(list(messages))
+            if not self.results:
+                yield ChatPiece(result=ChatResult(content="done"))
+                return
+            item = self.results.pop(0)
+            yield ChatPiece(seal=True)
+            yield ChatPiece(result=item)
+
+    provider = _SealProvider(
+        [
+            ChatResult(
+                tool_calls=[
+                    ToolCall(id="c1", name="read_file", arguments={"path": "note.txt"})
+                ]
+            ),
+            ChatResult(content="read it"),
+        ]
+    )
+    events = _run_scripted(tmp_path, monkeypatch, provider, session)
+    phases = [event.meta.get("phase") for event in events if event.type == "status"]
+    assert "writing" in phases
+    writing_at = next(i for i, event in enumerate(events) if event.meta.get("phase") == "writing")
+    tool_at = next(i for i, event in enumerate(events) if event.type == "tool_start")
+    assert writing_at < tool_at
 
 
 def test_replay_restores_thinking_and_command(tmp_path: Path):
