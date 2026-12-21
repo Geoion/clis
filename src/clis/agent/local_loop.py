@@ -17,7 +17,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Callable, Dict, Generator, List, Optional
+from typing import Any, Callable, Dict, Generator, List, Optional, Tuple
 
 from clis.agent.context_pack import (
     ArtifactStore,
@@ -80,9 +80,7 @@ _FAIL_STEER = (
     "The last tool failed. Continue from that error, or state the blocker in one short reply. "
     "Do not repeat the same call."
 )
-_REPEAT_STEER = (
-    "Those tool calls repeated without a new result. Change the approach or reply with what is done."
-)
+_REPEAT_STEER = "Those tool calls repeated without a new result. Change the approach or reply with what is done."
 _SETTLE_STEER = (
     "Step budget is nearly used. Stop exploring. Reply with what changed and what is still open. "
     "Call a tool only to verify one command."
@@ -160,10 +158,7 @@ class TurnCallCache:
             return None
         if self._seen.get(_call_key(name, arguments)) != self._gen:
             return None
-        return (
-            f"Already ran {name} with these arguments this turn. "
-            "Use the earlier tool result."
-        )
+        return f"Already ran {name} with these arguments this turn. " "Use the earlier tool result."
 
     def note(self, name: str, arguments: dict, memory: WorkingMemory, *, changed: bool) -> None:
         """Record a call. A successful edit invalidates earlier readonly results."""
@@ -320,11 +315,7 @@ def tool_schema(tool: Tool) -> dict:
     properties = raw.get("properties") or {}
     keep = _PUBLISHED.get(tool.name)
     names = keep if keep is not None else tuple(properties)
-    published = {
-        name: _brief_property(properties[name])
-        for name in names
-        if name in properties
-    }
+    published = {name: _brief_property(properties[name]) for name in names if name in properties}
     required = [name for name in (raw.get("required") or []) if name in published]
     return {
         "type": "function",
@@ -476,7 +467,10 @@ def _note_tool(memory: WorkingMemory, name: str, arguments: dict) -> None:
     path = str(arguments.get("path") or "")
     if name == "read_file" and path:
         memory.add_file_read(path)
-    elif name in ("write_file", "edit_file", "search_replace", "insert_code", "delete_lines") and path:
+    elif (
+        name in ("write_file", "edit_file", "search_replace", "insert_code", "delete_lines")
+        and path
+    ):
         memory.add_file_written(path)
         memory.add_known_fact(f"File {path} modified")
     memory.increment_tool(name)
@@ -884,7 +878,9 @@ class LocalToolLoop:
                         if hint is not None:
                             output, success = hint, True
                         else:
-                            output, success, elapsed = ran.get(id(call), ("tool failed", False, 0.0))
+                            output, success, elapsed = ran.get(
+                                id(call), ("tool failed", False, 0.0)
+                            )
                             clock["tool_ms"] += elapsed
                             tool_spans.append({"name": call.name, "ms": elapsed})
                             calls.note(call.name, arguments, self.memory, changed=success)
@@ -1103,7 +1099,11 @@ class LocalToolLoop:
                     yield AgentEvent(
                         type="status",
                         content="thinking",
-                        meta={"phase": "thinking", "packed_tokens": occupancy["packed"], "window": occupancy["window"]},
+                        meta={
+                            "phase": "thinking",
+                            "packed_tokens": occupancy["packed"],
+                            "window": occupancy["window"],
+                        },
                     )
                 yield AgentEvent(
                     type="thinking",
@@ -1117,7 +1117,11 @@ class LocalToolLoop:
                     yield AgentEvent(
                         type="status",
                         content="writing",
-                        meta={"phase": "writing", "packed_tokens": occupancy["packed"], "window": occupancy["window"]},
+                        meta={
+                            "phase": "writing",
+                            "packed_tokens": occupancy["packed"],
+                            "window": occupancy["window"],
+                        },
                     )
                 yield AgentEvent(
                     type="text",
@@ -1131,7 +1135,11 @@ class LocalToolLoop:
                     yield AgentEvent(
                         type="status",
                         content="writing",
-                        meta={"phase": "writing", "packed_tokens": occupancy["packed"], "window": occupancy["window"]},
+                        meta={
+                            "phase": "writing",
+                            "packed_tokens": occupancy["packed"],
+                            "window": occupancy["window"],
+                        },
                     )
                 yield AgentEvent(type="stream", meta={"stream": "seal"})
         yield AgentEvent(
@@ -1188,11 +1196,11 @@ class LocalToolLoop:
                 continue
             runnable.append((call, arguments))
         results: Dict[int, tuple] = {}
-        parallel = (
-            len(runnable) > 1
-            and all(call.name in _PARALLEL_READONLY for call, _arguments in runnable)
+        parallel = len(runnable) > 1 and all(
+            call.name in _PARALLEL_READONLY for call, _arguments in runnable
         )
         if parallel:
+
             def one(item):
                 call, _arguments = item
                 started = time.perf_counter()
@@ -1256,6 +1264,26 @@ def _blacklist_hit(config_manager: ConfigManager, command: str) -> str:
     return ""
 
 
+def _line_change_counts(original: str, modified: str) -> Tuple[int, int]:
+    """Return added and removed line counts for a short preview header."""
+    lines_added = modified.count("\n") - original.count("\n")
+    if lines_added == 0:
+        changed = sum(
+            1 for old, new in zip(original.splitlines(), modified.splitlines()) if old != new
+        )
+        return changed, changed
+    return max(0, lines_added), abs(min(0, lines_added))
+
+
+def _preview_text(added: int, removed: int, diff: str) -> str:
+    """Join a one-line change count with the compact diff."""
+    header = f"+{added} -{removed}"
+    body = (diff or "").strip()
+    if not body:
+        return header
+    return f"{header}\n{body}"
+
+
 def _preview_change(executor: ToolExecutor, name: str, arguments: dict) -> str:
     """Build a diff preview without writing."""
     try:
@@ -1263,7 +1291,15 @@ def _preview_change(executor: ToolExecutor, name: str, arguments: dict) -> str:
             args = dict(arguments)
             args["dry_run"] = True
             result = executor.execute(name, args)
-            return result.output or result.error or ""
+            if not result.success:
+                return result.error or result.output or ""
+            meta = result.metadata or {}
+            diff = str(meta.get("diff") or "")
+            added = meta.get("lines_added")
+            removed = meta.get("lines_removed")
+            if isinstance(added, int) and isinstance(removed, int) and diff:
+                return _preview_text(added, removed, diff)
+            return result.output or ""
         if name == "write_file":
             from clis.tools.filesystem.edit_file import _compact_diff
             from clis.tools.workspace import resolve_path
@@ -1276,7 +1312,8 @@ def _preview_change(executor: ToolExecutor, name: str, arguments: dict) -> str:
             if target is not None and target.is_file():
                 original = target.read_text(encoding="utf-8")
             modified = original + content if mode == "append" else content
-            return _compact_diff(original, modified, path or "file")
+            added, removed = _line_change_counts(original, modified)
+            return _preview_text(added, removed, _compact_diff(original, modified, path or "file"))
     except Exception as exc:
         return f"Preview unavailable: {exc}"
     return ""
@@ -1290,5 +1327,9 @@ def _update_task_steps(session: Session, items: List[dict]) -> None:
         return
     for item in items:
         status = item.get("status") or "pending"
-        mapped = "done" if status == "done" else ("in_progress" if status == "in_progress" else "pending")
+        mapped = (
+            "done"
+            if status == "done"
+            else ("in_progress" if status == "in_progress" else "pending")
+        )
         memory.update_step(str(item.get("content") or ""), mapped)
