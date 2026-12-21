@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.8 (2026-12-22)
+
+- Context packing counts a whole conversation with one native tokenizer batch when that tokenizer is loaded.
+- `read_file`, `edit_file`, and `search_replace` use the native extension for large reads, whitespace-aligned matches, and ignore-aware replacements. `CLIS_NATIVE=0` keeps the Python path.
+- Definition, reference, codebase, and LSP fallback searches walk files with the same hidden and gitignore rules as `grep` and `list_files`.
+
 ## 0.2.7 (2026-12-21)
 
 - Relative filesystem tool paths resolve against the session directory.
