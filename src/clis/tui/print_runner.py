@@ -54,53 +54,84 @@ def run_print(
         auto_approve=True,
     )
 
-    streamed = False
+    code = 0
+    final = ""
+    finished = False
+    last_status = ""
+    pending_nl = False
+
+    def _end_stream_line() -> None:
+        nonlocal pending_nl
+        if pending_nl:
+            click.echo(err=True)
+            pending_nl = False
+
     try:
         for event in agent.run_turn(query):
+            # Keep draining after done/error/cancel so the session save runs.
+            if finished:
+                continue
             if event.type == "text" and event.meta.get("stream") == "delta":
-                click.echo(event.content, nl=False)
-                streamed = True
+                if verbose and event.content:
+                    click.echo(event.content, nl=False, err=True)
+                    pending_nl = not event.content.endswith("\n")
                 continue
             if event.type == "done":
-                if streamed:
-                    click.echo()
-                elif event.content:
-                    click.echo(event.content)
+                final = event.content or ""
                 timing = event.meta.get("timing")
                 if timing:
                     click.echo(str(timing), err=True)
-                return 0
+                finished = True
+                continue
             if event.type == "error":
                 click.echo(event.content, err=True)
-                return 1
+                code = 1
+                finished = True
+                continue
             if event.type == "cancelled":
                 click.echo(event.content, err=True)
-                return 130
+                code = 130
+                finished = True
+                continue
             if event.type == "warning" and event.content:
+                _end_stream_line()
                 click.echo(event.content, err=True)
                 continue
             if event.type == "status" and event.content and event.meta.get("phase") == "loading":
-                click.echo(event.content, err=True)
+                if event.content != last_status:
+                    last_status = event.content
+                    _end_stream_line()
+                    click.echo(event.content, err=True)
                 continue
             if not verbose:
                 continue
             if event.type in ("status", "notice") and event.content:
-                click.echo(event.content, err=True)
+                if event.content != last_status:
+                    last_status = event.content
+                    _end_stream_line()
+                    click.echo(event.content, err=True)
                 continue
             if event.type == "stats" and event.content:
-                click.echo(f"\n[stats] {event.content}", err=True)
+                _end_stream_line()
+                click.echo(f"[stats] {event.content}", err=True)
             elif (
                 event.type == "thinking"
                 and event.meta.get("stream") == "delta"
                 and not _thinking_hidden(config_manager)
             ):
                 click.echo(event.content, nl=False, err=True)
+                pending_nl = not event.content.endswith("\n")
             elif event.type == "tool_start":
-                click.echo(f"\n[tool] {event.content}", err=True)
+                _end_stream_line()
+                click.echo(f"[tool] {event.content}", err=True)
             elif event.type == "tool_result":
+                _end_stream_line()
                 preview = event.content[:200].replace("\n", " ")
-                click.echo(f"\n[result] {preview}", err=True)
-        return 0
+                click.echo(f"[result] {preview}", err=True)
+        _end_stream_line()
+        if code == 0 and final:
+            click.echo(final)
+        return code
     except KeyboardInterrupt:
         agent.cancel()
         click.echo("Cancelled", err=True)
