@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from clis.tools.base import Tool, ToolResult
+from clis.tools.workspace import resolve_path
 from clis.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -86,7 +87,7 @@ class FindReferencesTool(Tool):
             ToolResult with reference locations
         """
         try:
-            path_obj = Path(path).expanduser()
+            path_obj = resolve_path(path)
             
             if not path_obj.exists():
                 return ToolResult(
