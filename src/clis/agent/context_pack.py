@@ -91,6 +91,18 @@ class ArtifactStore:
 
 def estimate_messages(messages: Sequence[ChatMessage]) -> int:
     from clis.config.runtime_tokenizer import runtime_count
+    from clis.native import count_texts, tokenizer_loaded
+
+    if tokenizer_loaded():
+        texts: List[str] = []
+        for message in messages:
+            texts.append(message.content or "")
+            texts.append(message.reasoning or "")
+            for call in message.tool_calls:
+                texts.append(call.name + str(call.arguments))
+        counted = count_texts(texts)
+        if counted is not None and len(counted) == len(texts):
+            return sum(counted)
 
     total = 0
     for message in messages:
