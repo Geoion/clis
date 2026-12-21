@@ -218,7 +218,7 @@ class OllamaProvider(LLMProvider):
                     except json.JSONDecodeError:
                         logger.warning("Skipping a malformed Ollama stream line")
                         continue
-                    if piece.content or piece.reasoning:
+                    if piece.content or piece.reasoning or piece.seal:
                         yield piece
         except requests.exceptions.ConnectionError as exc:
             raise RuntimeError(
