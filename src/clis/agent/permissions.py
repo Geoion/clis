@@ -119,10 +119,7 @@ def is_plan_confirmation(text: str) -> bool:
 def permission_prompt(tool_name: str, arguments: Dict) -> str:
     """Short selector title for one pending tool."""
     if tool_name == "execute_command":
-        command = str(arguments.get("command") or "").strip() or "(empty command)"
-        if len(command) > 80:
-            command = command[:79] + "…"
-        return f"Run command?\n{command}"
+        return "Run command?"
     path = str(arguments.get("path") or "")
     if tool_name == "edit_file":
         return f"Apply edit to {path}?"
