@@ -4,7 +4,7 @@ Local coding agent for Ollama, Strata, Unsloth, and llama.cpp.
 
 [![Python Version](https://img.shields.io/badge/python-3.8%2B-blue)](https://www.python.org/downloads/)
 [![License](https://img.shields.io/badge/license-Apache%202.0-green)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.2.8-orange)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.2.9-orange)](CHANGELOG.md)
 
 CLIS runs against a local LLM on this machine: Ollama, Strata, Unsloth, or llama.cpp.
 
@@ -161,7 +161,7 @@ The model sees seven tools:
 
 Git and Docker are not separate tools. If the query mentions them, the matching skill in `skills/git.md` or `skills/docker.md` is appended, and the model uses `execute_command`. Other markdown skills in the built-in folder or `~/.clis/skills` are appended when the query matches the skill name. `clis skill` can add more.
 
-The TUI asks before `write_file`, `edit_file`, and `execute_command`. Allow once, allow that tool for the session, or deny. `/settings` can change `permission_mode` to `accept_edits`, `bypass`, or `plan`. Commands that match the blacklist in `~/.clis/config/safety.yaml` fail without asking. `clis -p` still runs without a confirmation prompt.
+The TUI asks before `write_file`, `edit_file`, and `execute_command`. The prompt shows the command or a short diff, and Allow once, Allow session, or Deny stay on screen. `/settings` can change `permission_mode` to `accept_edits`, `bypass`, or `plan`. Commands that match the blacklist in `~/.clis/config/safety.yaml` fail without asking. `clis -p` still runs without a confirmation prompt. Tool cards highlight shell commands and source, and keep spaces when a long line wraps.
 
 `read_file` can reopen a compacted tool result with `artifact:<id>`. Relative paths resolve against the session directory.
 
