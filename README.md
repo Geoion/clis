@@ -4,7 +4,7 @@ Local coding agent for Ollama, Strata, Unsloth, and llama.cpp.
 
 [![Python Version](https://img.shields.io/badge/python-3.8%2B-blue)](https://www.python.org/downloads/)
 [![License](https://img.shields.io/badge/license-Apache%202.0-green)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.2.7-orange)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.2.8-orange)](CHANGELOG.md)
 
 CLIS runs against a local LLM on this machine: Ollama, Strata, Unsloth, or llama.cpp.
 
@@ -193,7 +193,7 @@ model:
     desired_window: 262144
 ```
 
-Long sessions compact older history: tool output is shortened first, and older turns can be summarized when that is still over the window. The status bar shows runtime load, prompt-read progress, packed occupancy, and a short note when history is compacted. `clis -p` starts that load immediately and prints the same progress on stderr. Stdout gets the final answer. The turn keeps running until the session is saved. When a tool call starts, the wait status leaves reading. Relative tool paths resolve against the session directory. Ollama, Strata, Unsloth, and llama.cpp all use this early load. Ollama also loads the configured model before the first message. `/compact` runs that packing immediately. Context estimates use the running model's tokenizer when that tokenizer can be read, and the character estimate otherwise. `grep`, `list_files`, and that packing use the `clis_native` extension when it is installed. Repeated listings in one process reuse the last walk until a directory changes. `CLIS_NATIVE=0` keeps the Python path. `clis doctor` prints which one is active.
+Long sessions compact older history: tool output is shortened first, and older turns can be summarized when that is still over the window. The status bar shows runtime load, prompt-read progress, packed occupancy, and a short note when history is compacted. `clis -p` starts that load immediately and prints the same progress on stderr. Stdout gets the final answer. The turn keeps running until the session is saved. When a tool call starts, the wait status leaves reading. Relative tool paths resolve against the session directory. Ollama, Strata, Unsloth, and llama.cpp all use this early load. Ollama also loads the configured model before the first message. `/compact` runs that packing immediately. Context estimates use the running model's tokenizer when that tokenizer can be read, and the character estimate otherwise. `grep`, `list_files`, `read_file`, `edit_file`, `search_replace`, and that packing use the `clis_native` extension when it is installed. Repeated listings in one process reuse the last walk until a directory changes. Definition and reference searches skip the same hidden and gitignored paths. `CLIS_NATIVE=0` keeps the Python path. `clis doctor` prints which one is active.
 
 `clis --debug` or `CLIS_TIMING=1` prints startup time and per-turn pack, model, and tool time.
 
