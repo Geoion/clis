@@ -370,6 +370,21 @@ def iter_files(root: Path, pattern: str = "*", recursive: bool = True) -> Iterat
         yield root / name
 
 
+def walk_files(root: Path, pattern: str = "*", recursive: bool = True) -> List[Path]:
+    """Return ignore-aware files under ``root``.
+
+    Native listing uses ``max_files=0`` so a definition search is not capped
+    at the default listing limit. The Python walk keeps the same ignore rules
+    when the extension is unavailable.
+    """
+    from clis.native import list_files as native_list_files
+
+    native = native_list_files(str(root), pattern or "*", recursive, 0)
+    if native is not None and not native.get("error"):
+        return [root / str(name) for name in (native.get("files") or [])]
+    return list(iter_files(root, pattern or "*", recursive))
+
+
 def list_relative(
     root: Path,
     pattern: str,
