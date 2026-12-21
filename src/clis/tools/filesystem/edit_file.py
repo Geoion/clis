@@ -116,7 +116,7 @@ class EditFileTool(Tool):
                     error="old_content is empty. Include the exact lines to replace.",
                 )
 
-            matched, aligned = _match_span(original_content, old_content)
+            matched, aligned = _resolve_span(original_content, old_content)
             if matched is None:
                 if aligned == "ambiguous":
                     lines = _occurrence_lines(original_content, old_content)
@@ -230,6 +230,17 @@ def _occurrence_lines(original: str, needle: str) -> List[int]:
         lines.append(original.count("\n", 0, index) + 1)
         start = index + max(1, len(needle))
     return lines
+
+
+def _resolve_span(original: str, old_content: str) -> Tuple[Optional[str], str]:
+    """Prefer the native matcher, then fall back to the Python scan."""
+    from clis.native import match_span as native_match_span
+
+    native = native_match_span(original, old_content)
+    if native is not None and native.get("status"):
+        span = native.get("span")
+        return (str(span) if span is not None else None), str(native["status"])
+    return _match_span(original, old_content)
 
 
 def _match_span(original: str, old_content: str) -> Tuple[Optional[str], str]:
