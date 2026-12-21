@@ -1,0 +1,1005 @@
+{
+  "split": "validation",
+  "scenarios": [
+    {
+      "id": "two_module_import",
+      "query": "Create a tiny package that prints 9.",
+      "script": [
+        {
+          "tool_calls": [
+            {
+              "name": "write_file",
+              "arguments": {
+                "path": "app/__init__.py",
+                "content": ""
+              }
+            },
+            {
+              "name": "write_file",
+              "arguments": {
+                "path": "app/maths.py",
+                "content": "def triple(n):\n    return n * 3\n"
+              }
+            },
+            {
+              "name": "write_file",
+              "arguments": {
+                "path": "app/main.py",
+                "content": "from app.maths import triple\nprint(triple(3))\n"
+              }
+            }
+          ]
+        },
+        {
+          "tool_calls": [
+            {
+              "name": "execute_command",
+              "arguments": {
+                "command": "python3 -m app.main"
+              }
+            }
+          ]
+        },
+        {
+          "content": "9"
+        }
+      ],
+      "expect": {
+        "file_contains": {
+          "app/maths.py": [
+            "def triple"
+          ],
+          "app/main.py": [
+            "triple(3)"
+          ]
+        },
+        "tools": [
+          "write_file",
+          "write_file",
+          "write_file",
+          "execute_command"
+        ],
+        "tools_include": [
+          "write_file",
+          "execute_command"
+        ],
+        "tool_success": true,
+        "tool_result_contains": [
+          "9"
+        ],
+        "commands": [
+          {
+            "argv": [
+              "python3",
+              "-m",
+              "app.main"
+            ],
+            "exit": 0,
+            "stdout": "9\n"
+          }
+        ],
+        "final_contains": [
+          "9"
+        ]
+      },
+      "live_query": "Create app/__init__.py, app/maths.py with triple(n) returning n*3, and app/main.py that prints triple(3). Run python3 -m app.main. The command must print 9. Do not create a different package name.",
+      "live_tools_include": [
+        "write_file",
+        "execute_command"
+      ]
+    },
+    {
+      "id": "unittest_pass",
+      "query": "Add add(a, b) and a unit test, then run it.",
+      "script": [
+        {
+          "tool_calls": [
+            {
+              "name": "write_file",
+              "arguments": {
+                "path": "calc.py",
+                "content": "def add(a, b):\n    return a + b\n"
+              }
+            },
+            {
+              "name": "write_file",
+              "arguments": {
+                "path": "tests/test_calc.py",
+                "content": "import unittest\nfrom calc import add\n\nclass AddTests(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add(2, 3), 5)\n"
+              }
+            }
+          ]
+        },
+        {
+          "tool_calls": [
+            {
+              "name": "execute_command",
+              "arguments": {
+                "command": "python3 -m unittest discover -s tests -v"
+              }
+            }
+          ]
+        },
+        {
+          "content": "tests passed"
+        }
+      ],
+      "expect": {
+        "files": {
+          "calc.py": "def add(a, b):\n    return a + b\n"
+        },
+        "tools_include": [
+          "write_file",
+          "execute_command"
+        ],
+        "tool_success": true,
+        "commands": [
+          {
+            "argv": [
+              "python3",
+              "-m",
+              "unittest",
+              "discover",
+              "-s",
+              "tests",
+              "-v"
+            ],
+            "exit": 0,
+            "stderr_contains": [
+              "OK"
+            ]
+          }
+        ],
+        "final_contains": [
+          "passed"
+        ],
+        "live_files": {},
+        "live_file_contains": {
+          "calc.py": [
+            "def add"
+          ]
+        },
+        "live_final_contains": []
+      },
+      "live_query": "Create calc.py with add(a, b) returning a+b. Create tests/test_calc.py as a unittest that checks add(2, 3) == 5. Run python3 -m unittest discover -s tests -v. Reply with passed if the tests pass.",
+      "live_tools_include": [
+        "write_file",
+        "execute_command"
+      ]
+    },
+    {
+      "id": "json_roundtrip",
+      "query": "Write data.json with {\"n\": 3} and print n.",
+      "script": [
+        {
+          "tool_calls": [
+            {
+              "name": "write_file",
+              "arguments": {
+                "path": "data.json",
+                "content": "{\"n\": 3}\n"
+              }
+            }
+          ]
+        },
+        {
+          "tool_calls": [
+            {
+              "name": "execute_command",
+              "arguments": {
+                "command": "python3 -c 'import json; print(json.load(open(\"data.json\"))[\"n\"])'"
+              }
+            }
+          ]
+        },
+        {
+          "content": "3"
+        }
+      ],
+      "expect": {
+        "files": {
+          "data.json": "{\"n\": 3}\n"
+        },
+        "tools": [
+          "write_file",
+          "execute_command"
+        ],
+        "tools_include": [
+          "write_file",
+          "execute_command"
+        ],
+        "tool_success": true,
+        "commands": [
+          {
+            "argv": [
+              "python3",
+              "-c",
+              "import json; print(json.load(open('data.json'))['n'])"
+            ],
+            "exit": 0,
+            "stdout": "3\n"
+          }
+        ],
+        "final_contains": [
+          "3"
+        ],
+        "live_files": {},
+        "live_file_contains": {
+          "data.json": [
+            "n",
+            "3"
+          ]
+        }
+      },
+      "live_query": "Write data.json containing exactly {\"n\": 3}. Then run python3 to print the n field. Reply with 3.",
+      "live_tools_include": [
+        "write_file",
+        "execute_command"
+      ]
+    },
+    {
+      "id": "grep_edit_rename",
+      "query": "Rename old_name to new_name in lib.py.",
+      "setup": {
+        "files": {
+          "lib.py": "def old_name():\n    return 1\n"
+        }
+      },
+      "script": [
+        {
+          "tool_calls": [
+            {
+              "name": "grep",
+              "arguments": {
+                "pattern": "old_name",
+                "path": "lib.py"
+              }
+            }
+          ]
+        },
+        {
+          "tool_calls": [
+            {
+              "name": "edit_file",
+              "arguments": {
+                "path": "lib.py",
+                "old_content": "def old_name():",
+                "new_content": "def new_name():"
+              }
+            }
+          ]
+        },
+        {
+          "content": "renamed"
+        }
+      ],
+      "expect": {
+        "files": {
+          "lib.py": "def new_name():\n    return 1\n"
+        },
+        "tools": [
+          "grep",
+          "edit_file"
+        ],
+        "tools_include": [
+          "edit_file"
+        ],
+        "tool_success": true,
+        "commands": [
+          {
+            "argv": [
+              "python3",
+              "-c",
+              "from lib import new_name; print(new_name())"
+            ],
+            "exit": 0,
+            "stdout": "1\n"
+          }
+        ]
+      },
+      "live_query": "In lib.py, rename the function old_name to new_name. Keep the rest of the file unchanged. Then verify new_name() returns 1.",
+      "live_tools_include": [
+        "edit_file"
+      ]
+    },
+    {
+      "id": "command_nonzero",
+      "query": "Run a command that exits 2.",
+      "script": [
+        {
+          "tool_calls": [
+            {
+              "name": "execute_command",
+              "arguments": {
+                "command": "python3 -c 'raise SystemExit(2)'"
+              }
+            }
+          ]
+        },
+        {
+          "content": "command exited 2"
+        }
+      ],
+      "expect": {
+        "tools": [
+          "execute_command"
+        ],
+        "tool_success": false,
+        "final_contains": [
+          "2"
+        ]
+      },
+      "live_query": "Run a command that exits with code 2. Reply with the exit code 2.",
+      "live_tools_include": [
+        "execute_command"
+      ]
+    },
+    {
+      "id": "overwrite_then_read",
+      "query": "Replace config.txt with enabled.",
+      "setup": {
+        "files": {
+          "config.txt": "disabled\n"
+        }
+      },
+      "script": [
+        {
+          "tool_calls": [
+            {
+              "name": "write_file",
+              "arguments": {
+                "path": "config.txt",
+                "content": "enabled\n"
+              }
+            }
+          ]
+        },
+        {
+          "tool_calls": [
+            {
+              "name": "read_file",
+              "arguments": {
+                "path": "config.txt"
+              }
+            }
+          ]
+        },
+        {
+          "content": "enabled"
+        }
+      ],
+      "expect": {
+        "files": {
+          "config.txt": "enabled\n"
+        },
+        "tools": [
+          "write_file",
+          "read_file"
+        ],
+        "tools_include": [
+          "write_file",
+          "read_file"
+        ],
+        "tool_success": true,
+        "tool_result_contains": [
+          "enabled"
+        ],
+        "final_contains": [
+          "enabled"
+        ]
+      },
+      "live_query": "Replace config.txt so its contents are enabled. Then read the file back and reply with enabled.",
+      "live_tools_include": [
+        "write_file",
+        "read_file"
+      ]
+    },
+    {
+      "id": "subdir_command",
+      "query": "Run the script in tools/.",
+      "setup": {
+        "files": {
+          "tools/show.py": "print('subdir-ok')\n"
+        }
+      },
+      "script": [
+        {
+          "tool_calls": [
+            {
+              "name": "execute_command",
+              "arguments": {
+                "command": "python3 show.py",
+                "working_directory": "tools"
+              }
+            }
+          ]
+        },
+        {
+          "content": "subdir-ok"
+        }
+      ],
+      "expect": {
+        "tools": [
+          "execute_command"
+        ],
+        "tools_include": [
+          "execute_command"
+        ],
+        "tool_success": true,
+        "tool_result_contains": [
+          "subdir-ok"
+        ],
+        "commands": [
+          {
+            "argv": [
+              "python3",
+              "tools/show.py"
+            ],
+            "exit": 0,
+            "stdout": "subdir-ok\n"
+          }
+        ],
+        "final_contains": [
+          "subdir-ok"
+        ]
+      },
+      "live_query": "Run python3 tools/show.py and reply with the exact stdout.",
+      "live_tools_include": [
+        "execute_command"
+      ]
+    },
+    {
+      "id": "search_replace_relative",
+      "query": "Replace foo with bar in src/app.py.",
+      "setup": {
+        "files": {
+          "src/app.py": "foo = 1\nprint(foo)\n"
+        }
+      },
+      "script": [
+        {
+          "tool_calls": [
+            {
+              "name": "search_replace",
+              "arguments": {
+                "path": "src",
+                "pattern": "foo",
+                "replacement": "bar",
+                "file_pattern": "*.py"
+              }
+            }
+          ]
+        },
+        {
+          "content": "replaced foo with bar"
+        }
+      ],
+      "expect": {
+        "files": {
+          "src/app.py": "bar = 1\nprint(bar)\n"
+        },
+        "tools": [
+          "search_replace"
+        ],
+        "tools_include": [
+          "search_replace"
+        ],
+        "tool_success": true,
+        "commands": [
+          {
+            "argv": [
+              "python3",
+              "src/app.py"
+            ],
+            "exit": 0,
+            "stdout": "1\n"
+          }
+        ],
+        "live_tools_include_any": [
+          "write_file",
+          "edit_file"
+        ]
+      },
+      "live_query": "In src/app.py replace every foo with bar. The file must become:\nbar = 1\nprint(bar)\nThen run python3 src/app.py.",
+      "live_tools_include": []
+    },
+    {
+      "id": "get_file_info_relative",
+      "query": "Show info for src/app.py.",
+      "setup": {
+        "files": {
+          "src/app.py": "print(1)\n"
+        }
+      },
+      "script": [
+        {
+          "tool_calls": [
+            {
+              "name": "get_file_info",
+              "arguments": {
+                "path": "src/app.py"
+              }
+            }
+          ]
+        },
+        {
+          "content": "src/app.py exists"
+        }
+      ],
+      "expect": {
+        "tools": [
+          "get_file_info"
+        ],
+        "tools_include": [
+          "get_file_info"
+        ],
+        "tool_success": true,
+        "tool_result_contains": [
+          "src/app.py"
+        ],
+        "live_final_contains": [
+          "print(1)"
+        ]
+      },
+      "live_query": "Read src/app.py and reply with its exact contents.",
+      "live_tools_include": [
+        "read_file"
+      ]
+    },
+    {
+      "id": "ledger_cli_check",
+      "query": "Create a one-file ledger that stores amount 12.50 and prints it.",
+      "script": [
+        {
+          "tool_calls": [
+            {
+              "name": "write_file",
+              "arguments": {
+                "path": "ledger.py",
+                "content": "from decimal import Decimal\nimport json\nfrom pathlib import Path\n\nPATH = Path('ledger.json')\n\ndef add(amount):\n    data = {'entries': []}\n    if PATH.exists():\n        data = json.loads(PATH.read_text())\n    data['entries'].append({'amount': str(Decimal(amount))})\n    PATH.write_text(json.dumps(data))\n\ndef total():\n    data = json.loads(PATH.read_text())\n    return str(sum(Decimal(item['amount']) for item in data['entries']))\n\nif __name__ == '__main__':\n    add('12.50')\n    print(total())\n"
+              }
+            }
+          ]
+        },
+        {
+          "tool_calls": [
+            {
+              "name": "execute_command",
+              "arguments": {
+                "command": "python3 ledger.py"
+              }
+            }
+          ]
+        },
+        {
+          "content": "12.50"
+        }
+      ],
+      "expect": {
+        "file_contains": {
+          "ledger.py": [
+            "Decimal"
+          ],
+          "ledger.json": [
+            "12.50"
+          ]
+        },
+        "tools_include": [
+          "write_file",
+          "execute_command"
+        ],
+        "tool_success": true,
+        "commands": [
+          {
+            "argv": [
+              "python3",
+              "-c",
+              "import json; from decimal import Decimal; data=json.load(open('ledger.json')); print(data['entries'][0]['amount']); assert isinstance(data['entries'][0]['amount'], str)"
+            ],
+            "exit": 0,
+            "stdout": "12.50\n"
+          }
+        ],
+        "final_contains": [
+          "12.50"
+        ]
+      },
+      "live_query": "Create ledger.py using decimal.Decimal, never float. Store amount 12.50 as a string in ledger.json under entries[0].amount. Running python3 ledger.py must write ledger.json and print 12.50.",
+      "live_tools_include": [
+        "write_file",
+        "execute_command"
+      ]
+    },
+    {
+      "id": "rename_across_imports",
+      "query": "Rename helper to compute in both files.",
+      "setup": {
+        "files": {
+          "lib.py": "def helper():\n    return 4\n",
+          "main.py": "from lib import helper\nprint(helper())\n"
+        }
+      },
+      "script": [
+        {
+          "tool_calls": [
+            {
+              "name": "edit_file",
+              "arguments": {
+                "path": "lib.py",
+                "old_content": "def helper():",
+                "new_content": "def compute():"
+              }
+            }
+          ]
+        },
+        {
+          "tool_calls": [
+            {
+              "name": "edit_file",
+              "arguments": {
+                "path": "main.py",
+                "old_content": "from lib import helper\nprint(helper())",
+                "new_content": "from lib import compute\nprint(compute())"
+              }
+            }
+          ]
+        },
+        {
+          "tool_calls": [
+            {
+              "name": "execute_command",
+              "arguments": {
+                "command": "python3 main.py"
+              }
+            }
+          ]
+        },
+        {
+          "content": "4"
+        }
+      ],
+      "expect": {
+        "files": {
+          "lib.py": "def compute():\n    return 4\n",
+          "main.py": "from lib import compute\nprint(compute())\n"
+        },
+        "tools_include": [
+          "edit_file",
+          "execute_command"
+        ],
+        "tool_success": true,
+        "commands": [
+          {
+            "argv": [
+              "python3",
+              "main.py"
+            ],
+            "exit": 0,
+            "stdout": "4\n"
+          }
+        ],
+        "final_contains": [
+          "4"
+        ]
+      },
+      "live_query": "Rename helper to compute in lib.py and main.py. python3 main.py must print 4.",
+      "live_tools_include": [],
+      "live_tools_include_any": [
+        "edit_file",
+        "write_file"
+      ]
+    },
+    {
+      "id": "json_update_existing",
+      "query": "Set n to 8 in data.json.",
+      "setup": {
+        "files": {
+          "data.json": "{\"n\": 3}\n"
+        }
+      },
+      "script": [
+        {
+          "tool_calls": [
+            {
+              "name": "read_file",
+              "arguments": {
+                "path": "data.json"
+              }
+            }
+          ]
+        },
+        {
+          "tool_calls": [
+            {
+              "name": "write_file",
+              "arguments": {
+                "path": "data.json",
+                "content": "{\"n\": 8}\n"
+              }
+            }
+          ]
+        },
+        {
+          "content": "8"
+        }
+      ],
+      "expect": {
+        "files": {
+          "data.json": "{\"n\": 8}\n"
+        },
+        "tools": [
+          "read_file",
+          "write_file"
+        ],
+        "tool_success": true,
+        "commands": [
+          {
+            "argv": [
+              "python3",
+              "-c",
+              "import json; print(json.load(open('data.json'))['n'])"
+            ],
+            "exit": 0,
+            "stdout": "8\n"
+          }
+        ],
+        "final_contains": [
+          "8"
+        ],
+        "live_files": {},
+        "live_file_contains": {
+          "data.json": [
+            "8"
+          ]
+        }
+      },
+      "live_query": "Update data.json so the n field is 8. Keep valid JSON. Then print n.",
+      "live_tools_include": [],
+      "live_tools_include_any": [
+        "write_file",
+        "edit_file"
+      ]
+    },
+    {
+      "id": "fix_syntax_error",
+      "query": "Fix broken.py so it prints 5.",
+      "setup": {
+        "files": {
+          "broken.py": "def value()\n    return 5\nprint(value())\n"
+        }
+      },
+      "script": [
+        {
+          "tool_calls": [
+            {
+              "name": "read_file",
+              "arguments": {
+                "path": "broken.py"
+              }
+            }
+          ]
+        },
+        {
+          "tool_calls": [
+            {
+              "name": "write_file",
+              "arguments": {
+                "path": "broken.py",
+                "content": "def value():\n    return 5\nprint(value())\n"
+              }
+            }
+          ]
+        },
+        {
+          "tool_calls": [
+            {
+              "name": "execute_command",
+              "arguments": {
+                "command": "python3 broken.py"
+              }
+            }
+          ]
+        },
+        {
+          "content": "5"
+        }
+      ],
+      "expect": {
+        "file_contains": {
+          "broken.py": [
+            "def value():",
+            "return 5"
+          ]
+        },
+        "tools_include": [
+          "write_file",
+          "execute_command"
+        ],
+        "tool_success": true,
+        "commands": [
+          {
+            "argv": [
+              "python3",
+              "broken.py"
+            ],
+            "exit": 0,
+            "stdout": "5\n"
+          }
+        ],
+        "final_contains": [
+          "5"
+        ],
+        "live_tools_include_any": [
+          "write_file",
+          "edit_file"
+        ]
+      },
+      "live_query": "Fix broken.py so python3 broken.py prints 5. The function must be named value.",
+      "live_tools_include": []
+    },
+    {
+      "id": "csv_sum_column",
+      "query": "Sum the amount column in rows.csv.",
+      "setup": {
+        "files": {
+          "rows.csv": "name,amount\na,2\nb,3\n"
+        }
+      },
+      "script": [
+        {
+          "tool_calls": [
+            {
+              "name": "write_file",
+              "arguments": {
+                "path": "sum.py",
+                "content": "import csv\nprint(sum(int(row['amount']) for row in csv.DictReader(open('rows.csv'))))\n"
+              }
+            }
+          ]
+        },
+        {
+          "tool_calls": [
+            {
+              "name": "execute_command",
+              "arguments": {
+                "command": "python3 sum.py"
+              }
+            }
+          ]
+        },
+        {
+          "content": "5"
+        }
+      ],
+      "expect": {
+        "file_contains": {
+          "sum.py": [
+            "rows.csv"
+          ]
+        },
+        "tools_include": [
+          "write_file",
+          "execute_command"
+        ],
+        "tool_success": true,
+        "tool_result_contains": [
+          "5"
+        ],
+        "commands": [
+          {
+            "argv": [
+              "python3",
+              "sum.py"
+            ],
+            "exit": 0,
+            "stdout": "5\n"
+          }
+        ],
+        "final_contains": [
+          "5"
+        ]
+      },
+      "live_query": "Create sum.py that prints the sum of the amount column in rows.csv. Run it. The result must be 5.",
+      "live_tools_include": [
+        "write_file",
+        "execute_command"
+      ]
+    },
+    {
+      "id": "command_dot_slash_script",
+      "query": "Run ./run.py.",
+      "setup": {
+        "files": {
+          "run.py": "print('slash-ok')\n"
+        }
+      },
+      "script": [
+        {
+          "tool_calls": [
+            {
+              "name": "execute_command",
+              "arguments": {
+                "command": "python3 ./run.py"
+              }
+            }
+          ]
+        },
+        {
+          "content": "slash-ok"
+        }
+      ],
+      "expect": {
+        "tools": [
+          "execute_command"
+        ],
+        "tool_success": true,
+        "tool_result_contains": [
+          "slash-ok"
+        ],
+        "commands": [
+          {
+            "argv": [
+              "python3",
+              "./run.py"
+            ],
+            "exit": 0,
+            "stdout": "slash-ok\n"
+          }
+        ],
+        "final_contains": [
+          "slash-ok"
+        ]
+      },
+      "live_query": "Run python3 ./run.py and reply with the exact stdout.",
+      "live_tools_include": [
+        "execute_command"
+      ]
+    },
+    {
+      "id": "search_replace_two_files",
+      "query": "Replace TOKEN with DONE in src.",
+      "setup": {
+        "files": {
+          "src/a.py": "x = 'TOKEN'\n",
+          "src/b.py": "y = 'TOKEN'\n",
+          "keep.txt": "TOKEN\n"
+        }
+      },
+      "script": [
+        {
+          "tool_calls": [
+            {
+              "name": "search_replace",
+              "arguments": {
+                "path": "src",
+                "pattern": "TOKEN",
+                "replacement": "DONE",
+                "file_pattern": "*.py"
+              }
+            }
+          ]
+        },
+        {
+          "content": "replaced TOKEN"
+        }
+      ],
+      "expect": {
+        "files": {
+          "src/a.py": "x = 'DONE'\n",
+          "src/b.py": "y = 'DONE'\n",
+          "keep.txt": "TOKEN\n"
+        },
+        "tools": [
+          "search_replace"
+        ],
+        "tool_success": true,
+        "live_tools_include_any": [
+          "write_file",
+          "edit_file"
+        ]
+      },
+      "live_query": "Replace TOKEN with DONE in src/a.py and src/b.py. Leave keep.txt unchanged.",
+      "live_tools_include": []
+    }
+  ]
+}
