@@ -674,3 +674,65 @@ def test_permission_prompt_keeps_choices_on_screen(tmp_path):
             assert selector.index == before + 1
 
     asyncio.run(_t())
+
+
+def test_window_return_keeps_composer_and_permission_focus(tmp_path):
+    """Returning from another window or tab keeps keys on the input or the selector."""
+    from textual.events import AppBlur, AppFocus
+
+    from clis.agent.session_agent import AgentEvent
+    from clis.config import ConfigManager
+
+    async def _t():
+        app = ClisApp(config_manager=ConfigManager(tmp_path))
+        async with app.run_test(size=(100, 24)) as pilot:
+            composer = app.query_one("#composer")
+            composer.focus_input()
+            await pilot.pause()
+            await pilot.press("a")
+            await pilot.pause()
+            assert composer.input.text == "a"
+
+            await app._on_app_blur(AppBlur())
+            await pilot.pause()
+            await app._on_app_focus(AppFocus())
+            await pilot.pause()
+            assert composer.input.has_focus
+            await pilot.press("b")
+            await pilot.pause()
+            assert composer.input.text == "ab"
+
+            await app._on_app_blur(AppBlur())
+            await pilot.pause()
+            await pilot.click("#messages")
+            await pilot.pause()
+            assert composer.input.has_focus
+            await pilot.press("c")
+            await pilot.pause()
+            assert composer.input.text == "abc"
+
+            app._open_permission(
+                AgentEvent(
+                    type="permission",
+                    content="Apply edit to note.txt?",
+                    meta={
+                        "tool": "edit_file",
+                        "params": {"path": "note.txt"},
+                        "preview": "+1 -0\n+hello",
+                    },
+                )
+            )
+            await pilot.pause()
+            selector = app.query_one("#slash-selector")
+            assert selector.has_focus
+            await app._on_app_blur(AppBlur())
+            await pilot.pause()
+            await pilot.click("#messages")
+            await pilot.pause()
+            assert selector.has_focus
+            before = selector.index
+            await pilot.press("down")
+            await pilot.pause()
+            assert selector.index == before + 1
+
+    asyncio.run(_t())
