@@ -118,6 +118,39 @@ def test_terminal_helpers():
     assert "Warp" in warp_hint_message() or "Mouse" in warp_hint_message()
 
 
+def test_turn_saves_session_when_caller_stops_at_done(tmp_path: Path, monkeypatch):
+    from clis.config.manager import ConfigManager
+
+    config_dir = tmp_path / "cfg"
+    config_dir.mkdir()
+    (config_dir / "llm.yaml").write_text("provider: ollama\n", encoding="utf-8")
+    (config_dir / "base.yaml").write_text("{}\n", encoding="utf-8")
+    (config_dir / "safety.yaml").write_text("{}\n", encoding="utf-8")
+    store = SessionStore(base_dir=tmp_path / "sessions")
+    manager = SessionManager(store)
+    session = manager.create(cwd=str(tmp_path))
+    agent = SessionAgent(
+        session=session,
+        config_manager=ConfigManager(config_dir),
+        session_manager=manager,
+        tools=[],
+    )
+
+    def fake_run(self, session, query, cancelled, sessions_dir):
+        session.add_message("assistant", "finished")
+        yield AgentEvent(type="done", content="finished")
+
+    monkeypatch.setattr("clis.agent.local_loop.LocalToolLoop.run", fake_run)
+    turn = agent.run_turn("do it")
+    for event in turn:
+        if event.type == "done":
+            break
+    turn.close()
+    loaded = manager.load(session.id)
+    assert loaded is not None
+    assert any(message.role == "assistant" and message.content == "finished" for message in loaded.messages)
+
+
 def test_run_migration_stub():
     from click.testing import CliRunner
     from clis.cli_commands.run_cli import run
