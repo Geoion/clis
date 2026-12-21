@@ -8,7 +8,12 @@ import time
 from pathlib import Path
 
 from clis.agent.context_pack import ArtifactStore, PackReport, prepare_conversation
-from clis.agent.local_loop import extract_mentions, load_project_instructions, tool_schema
+from clis.agent.local_loop import (
+    _preview_change,
+    extract_mentions,
+    load_project_instructions,
+    tool_schema,
+)
 from clis.agent.permissions import needs_confirmation, plan_blocks
 from clis.agent.prefill_progress import (
     format_occupancy,
@@ -365,7 +370,9 @@ def _loop_tools():
     ]
 
 
-def _run_scripted(tmp_path: Path, monkeypatch, provider, session, *, auto_approve=True, gate=None, followups=None):
+def _run_scripted(
+    tmp_path: Path, monkeypatch, provider, session, *, auto_approve=True, gate=None, followups=None
+):
     from clis.agent.local_loop import LocalToolLoop
     from clis.agent.permissions import PermissionGate
     from clis.config.manager import ConfigManager
@@ -440,9 +447,37 @@ def test_deny_leaves_the_file_unchanged(tmp_path: Path, monkeypatch):
             gate.decide("deny")
     assert target.read_text(encoding="utf-8") == "before\n"
     assert any(event.type == "permission" for event in events)
-    assert any(
-        event.type == "tool_result" and not event.meta.get("success") for event in events
-    )
+    permission = next(event for event in events if event.type == "permission")
+    preview = str(permission.meta.get("preview") or "")
+    assert "DRY RUN" not in preview
+    assert "dry_run=true" not in preview
+    assert preview.startswith("+")
+    assert any(event.type == "tool_result" and not event.meta.get("success") for event in events)
+
+
+def test_edit_preview_is_a_short_diff(tmp_path: Path):
+    from clis.tools.base import ToolExecutor
+    from clis.tools.filesystem.edit_file import EditFileTool
+    from clis.tools.workspace import bind_workspace, clear_workspace
+
+    target = tmp_path / "note.txt"
+    target.write_text("hello world\n", encoding="utf-8")
+    bind_workspace(str(tmp_path))
+    try:
+        preview = _preview_change(
+            ToolExecutor([EditFileTool()]),
+            "edit_file",
+            {"path": "note.txt", "old_content": "hello", "new_content": "hi"},
+        )
+    finally:
+        clear_workspace()
+    assert "DRY RUN" not in preview
+    assert "dry_run=true" not in preview
+    assert "Warning:" not in preview
+    assert preview.splitlines()[0].startswith("+")
+    assert "-hello world" in preview or "-hello" in preview
+    assert "+hi world" in preview or "+hi" in preview
+    assert target.read_text(encoding="utf-8") == "hello world\n"
 
 
 def test_blacklist_blocks_without_asking(tmp_path: Path, monkeypatch):
@@ -460,9 +495,7 @@ def test_blacklist_blocks_without_asking(tmp_path: Path, monkeypatch):
             ChatResult(content="blocked"),
         ]
     )
-    events = _run_scripted(
-        tmp_path, monkeypatch, provider, session, auto_approve=False
-    )
+    events = _run_scripted(tmp_path, monkeypatch, provider, session, auto_approve=False)
     assert not any(event.type == "permission" for event in events)
     blocked = [event for event in events if event.type == "tool_result"]
     assert blocked and not blocked[0].meta.get("success")
@@ -482,16 +515,12 @@ def test_mentions_and_followups_enter_the_turn(tmp_path: Path, monkeypatch):
     provider = _ScriptedProvider(
         [
             ChatResult(
-                tool_calls=[
-                    ToolCall(id="c1", name="read_file", arguments={"path": "note.txt"})
-                ]
+                tool_calls=[ToolCall(id="c1", name="read_file", arguments={"path": "note.txt"})]
             ),
             ChatResult(content="done"),
         ]
     )
-    events = _run_scripted(
-        tmp_path, monkeypatch, provider, session, followups=followups
-    )
+    events = _run_scripted(tmp_path, monkeypatch, provider, session, followups=followups)
     first_user = next(message for message in provider.seen[0] if message.role == "user")
     assert "Mentioned files:" in first_user.content
     assert "note.txt" in first_user.content
@@ -662,9 +691,7 @@ def test_tool_call_seal_leaves_reading_status(tmp_path: Path, monkeypatch):
     provider = _SealProvider(
         [
             ChatResult(
-                tool_calls=[
-                    ToolCall(id="c1", name="read_file", arguments={"path": "note.txt"})
-                ]
+                tool_calls=[ToolCall(id="c1", name="read_file", arguments={"path": "note.txt"})]
             ),
             ChatResult(content="read it"),
         ]
