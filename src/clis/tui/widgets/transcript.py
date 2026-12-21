@@ -17,6 +17,8 @@ from textual.reactive import reactive
 from textual.timer import Timer
 from textual.widget import Widget
 
+from clis.tui.code_display import format_tool_output, markdown_code_theme
+from clis.tui.shell_highlight import highlight_shell_command
 from clis.tui.widgets.shell_card import render_output_frame
 
 # Oh My Pi's unicode status spinner (~12.5 fps).
@@ -43,6 +45,11 @@ def _scalar(value: Any, limit: int) -> str:
 
 def tool_body_lines(args: Optional[Dict[str, Any]]) -> List[str]:
     """Command text when the tool ran a shell snippet, otherwise key=value lines."""
+    return [line.plain for line in tool_body_renderables(args)]
+
+
+def tool_body_renderables(args: Optional[Dict[str, Any]]) -> List[Text]:
+    """Highlighted command lines plus remaining key=value arguments."""
     args = args or {}
     command = ""
     for key in ("command", "cmd", "code"):
@@ -50,22 +57,41 @@ def tool_body_lines(args: Optional[Dict[str, Any]]) -> List[str]:
         if isinstance(value, str) and value.strip():
             command = value
             break
-    lines: List[str] = []
+    lines: List[Text] = []
     if command:
-        lines.extend(command.splitlines())
+        highlighted = highlight_shell_command(command.expandtabs(4), include_prompt=False)
+        parts = list(highlighted.split("\n", allow_blank=True))
+        lines.extend(parts or [highlighted])
     for key, value in args.items():
         if key in ("command", "cmd", "code") or str(key).startswith("_"):
             continue
-        lines.append(f"{key}={_scalar(value, _ARG_VALUE)}")
+        lines.append(Text(f"{key}={_scalar(value, _ARG_VALUE)}"))
     return lines
 
 
 def _diff_line(line: str) -> Text:
+    if line[:1] == "+" and line[1:].split(" ", 1)[0].isdigit() and " -" in line:
+        return Text(line, style=Style(dim=True))
+    if line.startswith("@@"):
+        return Text(line, style=Style(color="cyan"))
+    if line.startswith(("---", "+++")):
+        return Text(line, style=Style(dim=True))
     if line.startswith("+") and not line.startswith("+++"):
         return Text(line, style=Style(color="green"))
     if line.startswith("-") and not line.startswith("---"):
         return Text(line, style=Style(color="red"))
     return Text(line)
+
+
+def render_diff_preview(preview: str) -> Text:
+    """Color a compact unified diff for the transcript and permission prompt."""
+    text = Text()
+    lines = (preview or "").splitlines()
+    for index, line in enumerate(lines):
+        if index:
+            text.append("\n")
+        text.append_text(_diff_line(line))
+    return text
 
 
 def render_tool_text(
@@ -87,15 +113,18 @@ def render_tool_text(
         footer = f"{label} · ✘"
     else:
         footer = label
-    body = (output or "").splitlines()
     preview = str((args or {}).get("_preview") or "")
-    body_lines = [Text(line) for line in tool_body_lines({k: v for k, v in (args or {}).items() if k != "_preview"})]
+    visible_args = {k: v for k, v in (args or {}).items() if k != "_preview"}
+    body_lines = tool_body_renderables(visible_args)
     if preview:
         body_lines.extend(_diff_line(line) for line in preview.splitlines())
+    output_lines = (
+        [] if pending else format_tool_output(label, visible_args, output or "", success=success)
+    )
     return render_output_frame(
         title=label,
         body=body_lines,
-        output_lines=[] if pending else body,
+        output_lines=output_lines,
         footer=footer,
         width=width,
         expanded=expanded,
@@ -144,7 +173,12 @@ class TranscriptRow(Widget):
         style = Style(italic=True, dim=True) if thinking else Style()
         if self.live or _open_fence(self.body or ""):
             return Text(self.body or "", style=style)
-        return Markdown(self.body or "", style=style)
+        return Markdown(
+            self.body or "",
+            style=style,
+            code_theme=markdown_code_theme(),
+            inline_code_theme=markdown_code_theme(),
+        )
 
 
 class ToolCard(Widget):
