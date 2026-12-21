@@ -132,8 +132,12 @@ class SlashSelector(Vertical):
     def compose(self) -> ComposeResult:
         yield Static("", id="selector-title")
         yield Static("", id="selector-draft")
-        yield VerticalScroll(Static("", id="selector-body-text"), id="selector-body")
-        yield VerticalScroll(Static("", id="selector-lines"), id="selector-options")
+        yield VerticalScroll(
+            Static("", id="selector-body-text"), id="selector-body", can_focus=False
+        )
+        yield VerticalScroll(
+            Static("", id="selector-lines"), id="selector-options", can_focus=False
+        )
         yield Static("", id="selector-footer")
 
     @property
