@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from clis.tools.base import Tool, ToolResult
+from clis.tools.workspace import resolve_path
 from clis.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -75,7 +76,7 @@ class SearchFilesTool(Tool):
                 max_results: int = 100) -> ToolResult:
         """Execute search."""
         try:
-            path_obj = Path(path)
+            path_obj = resolve_path(path)
             if not path_obj.exists():
                 return ToolResult(
                     success=False,
@@ -98,7 +99,9 @@ class SearchFilesTool(Tool):
                 if native.get("error"):
                     return ToolResult(success=False, output="", error=str(native["error"]))
                 return _format_search(list(native.get("results") or []))
-            return self._search_with_python(pattern, path, file_pattern, case_sensitive, max_results)
+            return self._search_with_python(
+                pattern, str(path_obj), file_pattern, case_sensitive, max_results
+            )
         
         except Exception as e:
             logger.error(f"Error searching files: {e}")
@@ -117,7 +120,7 @@ class SearchFilesTool(Tool):
         from clis.tools.filesystem.grep import _read_text
         from clis.tools.filesystem.walk import iter_files
 
-        path_obj = Path(path)
+        path_obj = resolve_path(path)
         files = [path_obj] if path_obj.is_file() else iter_files(path_obj, file_pattern or "*", True)
 
         for file_path in files:
