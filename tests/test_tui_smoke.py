@@ -78,7 +78,9 @@ def test_tool_card_matches_omp_fallback():
     console = Console(width=80, record=True, force_terminal=True, highlight=False)
     with console.capture() as capture:
         console.print(renderable)
-    out = capture.get()
+    import re
+
+    out = re.sub(r"\x1b\[[0-9;]*m", "", capture.get())
     assert "╭─── read_file" in out
     assert "path=src/app.py" in out
     assert "Output" in out
@@ -87,6 +89,99 @@ def test_tool_card_matches_omp_fallback():
     assert "line 15" in out
     assert "line 5" not in out
     assert "╰─── read_file" in out
+
+
+def test_execute_command_card_highlights_and_keeps_columns():
+    import re
+
+    from rich.console import Console
+
+    from clis.tui.widgets.transcript import render_tool_text, tool_body_renderables
+
+    command = "ps aux -H | head -20"
+    body = tool_body_renderables({"command": command})
+    styles = {span.style for span in body[0].spans}
+    assert len(styles) > 1
+    assert "ps" in body[0].plain
+
+    row = "eskiyin           19337   0.0  0.0 336487956   4752   ??  S     3:00PM  /Applications/QQ.app/Contents/MacOS/QQ Helper"
+    renderable = render_tool_text(
+        "execute_command",
+        {"command": command},
+        row,
+        pending=False,
+        success=True,
+        expanded=True,
+        frame="✔",
+        width=72,
+    )
+    console = Console(width=72, record=True, force_terminal=True, highlight=False)
+    with console.capture() as capture:
+        console.print(renderable)
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", capture.get())
+    assert "eskiyin           19337" in plain
+    assert "QQ Helper" in plain
+
+
+def test_read_file_card_numbers_and_highlights_source():
+    import re
+
+    from rich.console import Console
+
+    from clis.tui.widgets.transcript import render_tool_text
+
+    source = "def foo():\n    return 1\n"
+    stored = "[tool read_file] success=true path=src/demo.py\n" + source
+    renderable = render_tool_text(
+        "read_file",
+        {"path": "src/demo.py"},
+        stored,
+        pending=False,
+        success=True,
+        expanded=True,
+        frame="✔",
+        width=80,
+    )
+    console = Console(width=80, record=True, force_terminal=True, highlight=False)
+    with console.capture() as capture:
+        console.print(renderable)
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", capture.get())
+    assert "[tool read_file]" not in plain
+    assert "1 │ def foo():" in plain
+    assert "2 │     return 1" in plain
+
+
+def test_json_tool_output_is_pretty():
+    import re
+
+    from rich.console import Console
+
+    from clis.tui.widgets.transcript import render_tool_text
+
+    renderable = render_tool_text(
+        "execute_command",
+        {"command": "python3 -c 'print(1)'"},
+        '{"n":3,"ok":true}',
+        pending=False,
+        success=True,
+        expanded=True,
+        frame="✔",
+        width=80,
+    )
+    console = Console(width=80, record=True, force_terminal=True, highlight=False)
+    with console.capture() as capture:
+        console.print(renderable)
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", capture.get())
+    assert '"n": 3' in plain
+    assert '"ok": true' in plain
+
+
+def test_assistant_markdown_uses_code_theme():
+    from clis.tui.widgets.transcript import TranscriptRow
+
+    row = TranscriptRow("```python\ndef foo():\n    return 1\n```", role="assistant")
+    renderable = row.render()
+    assert getattr(renderable, "code_theme", "") in ("monokai", "ansi_light")
 
 
 def test_slash_completes_effort_and_config():
@@ -509,5 +604,73 @@ def test_composer_key_bindings():
             await pilot.press("ctrl+c")
             await pilot.pause()
             assert not app.is_running
+
+    asyncio.run(_t())
+
+
+def _visible_lines(app):
+    lines = []
+    for strip in app.screen._compositor.render_strips():
+        lines.append("".join(segment.text for segment in strip).rstrip())
+    return lines
+
+
+def test_permission_prompt_keeps_choices_on_screen(tmp_path):
+    """A long edit preview stays compact so Allow and Deny remain visible."""
+    from clis.agent.session_agent import AgentEvent
+    from clis.config import ConfigManager
+    from clis.tui.widgets.transcript import render_diff_preview
+
+    preview = "\n".join(
+        [
+            "+8 -0",
+            "--- a/branch-status.sh",
+            "+++ b/branch-status.sh",
+            "@@ -73,11 +73,19 @@",
+            " fi",
+            "+  # empty repo",
+            '+  if ! git -C "$repo" rev-parse --verify -q HEAD >/dev/null; then',
+            "+    continue",
+            "+  fi",
+        ]
+        + [f"+  extra {index}" for index in range(12)]
+    )
+    colored = render_diff_preview(preview)
+    styles = {str(span.style) for span in colored.spans}
+    assert any("green" in style for style in styles)
+    assert any("cyan" in style for style in styles)
+
+    async def _t():
+        app = ClisApp(config_manager=ConfigManager(tmp_path))
+        async with app.run_test(size=(100, 24)) as pilot:
+            app._open_permission(
+                AgentEvent(
+                    type="permission",
+                    content="Apply edit to branch-status.sh?",
+                    meta={
+                        "tool": "edit_file",
+                        "params": {"path": "branch-status.sh"},
+                        "preview": preview,
+                    },
+                )
+            )
+            await pilot.pause()
+            selector = app.query_one("#slash-selector")
+            visible = "\n".join(_visible_lines(app))
+            assert selector.is_open
+            assert "Apply edit to branch-status.sh?" in visible
+            assert "DRY RUN" not in visible
+            assert "dry_run=true" not in visible
+            assert "Allow once" in visible
+            assert "Allow session" in visible
+            assert "Deny" in visible
+            assert "Enter apply" in visible
+            assert "No matching option" not in visible
+            options = selector.query_one("#selector-options")
+            assert options.region.y + options.region.height <= 24
+            before = selector.index
+            await pilot.press("down")
+            await pilot.pause()
+            assert selector.index == before + 1
 
     asyncio.run(_t())
