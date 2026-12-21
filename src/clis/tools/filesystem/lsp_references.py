@@ -157,7 +157,9 @@ class LSPReferencesTool(Tool):
             
             # Method 2: Search for symbol usage across project
             if not references:
-                python_files = list(project_root.rglob('*.py'))
+                from clis.tools.filesystem.walk import walk_files
+
+                python_files = walk_files(project_root, "*.py", True)
                 
                 for py_file in python_files[:100]:  # Limit
                     # Skip ignored
