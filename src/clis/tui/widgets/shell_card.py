@@ -13,8 +13,9 @@ The card is a border only — no filled background:
 
 from __future__ import annotations
 
-from typing import List, Optional
+from typing import List, Optional, Sequence, Union
 
+from rich.cells import cell_len, get_character_cell_size
 from rich.console import Group, RenderableType
 from rich.style import Style
 from rich.text import Text
@@ -144,9 +145,7 @@ class ShellCard(Widget):
             timeout_s=self.timeout_s,
             artifact=self.artifact,
             pending=self.pending,
-            border_style=_BORDER_ERR
-            if (self.exit_code != 0 and not self.pending)
-            else _BORDER,
+            border_style=_BORDER_ERR if (self.exit_code != 0 and not self.pending) else _BORDER,
         )
         console = Console(width=max(width, 40), record=True, file=None, highlight=False)
         with console.capture() as capture:
@@ -195,7 +194,7 @@ def render_output_frame(
     *,
     title: str,
     body: List[Text],
-    output_lines: List[str],
+    output_lines: Sequence[Union[str, Text]],
     footer: str,
     width: int,
     expanded: bool = False,
@@ -263,8 +262,26 @@ def render_shell_card(
     )
 
 
+def _as_text(raw: Union[str, Text], style: Optional[Style] = None) -> Text:
+    if isinstance(raw, Text):
+        line = raw.copy()
+        if style is not None:
+            line.stylize(style)
+        return line
+    return Text(str(raw).expandtabs(4), style=style or "")
+
+
+def _diff_style(raw: Union[str, Text]) -> Optional[Style]:
+    plain = raw.plain if isinstance(raw, Text) else str(raw)
+    if plain.startswith("+") and not plain.startswith("+++"):
+        return Style(color="green")
+    if plain.startswith("-") and not plain.startswith("---"):
+        return Style(color="red")
+    return None
+
+
 def _output_rows(
-    output_lines: List[str],
+    output_lines: Sequence[Union[str, Text]],
     inner: int,
     content_width: int,
     border_style: Style,
@@ -277,9 +294,9 @@ def _output_rows(
     body = list(output_lines)
     total = len(body)
 
-    def add(raw: str, style: Optional[Style] = None) -> None:
-        for piece in _wrap_plain(raw, content_width):
-            rows.append(_content_row(Text(piece, style=style or ""), inner, border_style))
+    def add(raw: Union[str, Text], style: Optional[Style] = None) -> None:
+        for piece in _wrap_rich_text(_as_text(raw, style), content_width):
+            rows.append(_content_row(piece, inner, border_style))
 
     if pending:
         for raw in body or ["running"]:
@@ -290,12 +307,7 @@ def _output_rows(
             add("(no output)", _META)
         else:
             for raw in body:
-                style = None
-                if isinstance(raw, str) and raw.startswith("+") and not raw.startswith("+++"):
-                    style = Style(color="green")
-                elif isinstance(raw, str) and raw.startswith("-") and not raw.startswith("---"):
-                    style = Style(color="red")
-                add(raw, style)
+                add(raw, None if isinstance(raw, Text) else _diff_style(raw))
         return rows
     hidden = total - collapsed_visible
     add(
@@ -303,12 +315,7 @@ def _output_rows(
         _META,
     )
     for raw in body[-collapsed_visible:]:
-        style = None
-        if isinstance(raw, str) and raw.startswith("+") and not raw.startswith("+++"):
-            style = Style(color="green")
-        elif isinstance(raw, str) and raw.startswith("-") and not raw.startswith("---"):
-            style = Style(color="red")
-        add(raw, style)
+        add(raw, None if isinstance(raw, Text) else _diff_style(raw))
     return rows
 
 
@@ -341,36 +348,51 @@ def _content_row(content: Text, inner: int, border_style: Style) -> Text:
 
 
 def _wrap_plain(text: str, width: int) -> List[str]:
+    """Hard-wrap preformatted text, keeping spaces and indentation."""
     if width <= 0:
         return [text]
-    if not text:
+    expanded = (text or "").expandtabs(4)
+    if not expanded:
         return [""]
-    # Prefer wrapping on spaces when possible; else hard-wrap
+    if cell_len(expanded) <= width:
+        return [expanded]
     out: List[str] = []
-    remaining = text
-    while remaining:
-        if len(remaining) <= width:
-            out.append(remaining)
-            break
-        cut = remaining.rfind(" ", 0, width + 1)
-        if cut <= 0:
-            cut = width
-        out.append(remaining[:cut])
-        remaining = remaining[cut:].lstrip(" ") if cut < len(remaining) else ""
-        if cut == width and remaining.startswith(" "):
-            remaining = remaining.lstrip(" ")
+    buf: List[str] = []
+    used = 0
+    for char in expanded:
+        size = get_character_cell_size(char)
+        if buf and used + size > width:
+            out.append("".join(buf))
+            buf = [char]
+            used = size
+            continue
+        buf.append(char)
+        used += size
+    if buf:
+        out.append("".join(buf))
     return out or [""]
 
 
 def _wrap_rich_text(text: Text, width: int) -> List[Text]:
-    """Wrap a Rich Text to ``width`` cells, preserving styles."""
+    """Hard-wrap a Rich Text to ``width`` cells, preserving styles and spaces."""
     if width <= 0:
         return [text]
-    from rich.console import Console
-
-    console = Console(width=max(width, 1), force_terminal=True, highlight=False)
-    try:
-        wrapped = text.wrap(console, width, overflow="fold", tab_size=4)
-        return list(wrapped) if wrapped else [Text("")]
-    except Exception:
-        return [Text(p) for p in _wrap_plain(text.plain, width)]
+    plain = text.plain.expandtabs(4)
+    if plain != text.plain:
+        text = Text(plain, style=text.style)
+    if not text.plain:
+        return [Text("")]
+    if text.cell_len <= width:
+        return [text]
+    pieces: List[Text] = []
+    start = 0
+    used = 0
+    for index, char in enumerate(text.plain):
+        size = get_character_cell_size(char)
+        if index > start and used + size > width:
+            pieces.append(text[start:index])
+            start = index
+            used = 0
+        used += size
+    pieces.append(text[start:])
+    return pieces or [Text("")]
