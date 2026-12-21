@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from clis.tools.base import Tool, ToolResult
+from clis.tools.workspace import resolve_path
 from clis.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -69,7 +70,7 @@ class DeleteFileTool(Tool):
         The caller should confirm before invoking this tool.
         """
         try:
-            path_obj = Path(path).expanduser().resolve()
+            path_obj = resolve_path(path)
             
             # Safety check: file must exist
             if not path_obj.exists():
