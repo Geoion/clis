@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.10 (2026-12-22)
+
+- Returning to the TUI from another window or tab keeps keys on the composer, or on the selector when it is open. Clicking the transcript leaves that focus in place.
+
 ## 0.2.9 (2026-12-22)
 
 - Tool cards highlight shell commands and source, keep spaces when wrapping, and number `read_file` output.
