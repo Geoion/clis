@@ -48,12 +48,9 @@ class ShellCard(Widget):
         padding: 0;
         background: transparent;
     }
-    ShellCard:focus {
-        background: transparent;
-    }
     """
 
-    can_focus = True
+    can_focus = False
     expanded: reactive[bool] = reactive(False, layout=True)
 
     def __init__(
