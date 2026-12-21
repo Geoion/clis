@@ -297,6 +297,24 @@ class ReadFileTool(Tool):
     
     def _read_standard(self, path_obj: Path, max_lines: int) -> ToolResult:
         """Standard file reading without chunking."""
+        from clis.native import read_text_window
+
+        native = read_text_window(
+            str(path_obj),
+            max_lines=max_lines,
+            quality_chars=QUALITY_FILE_TOKENS * CHARS_PER_TOKEN,
+            default_lines=_DEFAULT_READ_LINES,
+        )
+        if native is not None:
+            error = native.get("error")
+            if error:
+                return ToolResult(success=False, output="", error=str(error))
+            return ToolResult(
+                success=True,
+                output=str(native.get("content") or ""),
+                metadata={"path": str(path_obj), "size": path_obj.stat().st_size},
+            )
+
         with open(path_obj, 'r', encoding='utf-8') as f:
             if max_lines > 0:
                 lines = []
