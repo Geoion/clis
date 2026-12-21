@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, Dict
 
 from clis.tools.base import Tool, ToolResult
+from clis.tools.workspace import resolve_path
 from clis.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -94,7 +95,7 @@ class InsertCodeTool(Tool):
             ToolResult with success status and preview
         """
         try:
-            path_obj = Path(path).expanduser()
+            path_obj = resolve_path(path)
             
             # Check if file exists
             if not path_obj.exists():
