@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Dict
 
 from clis.tools.base import Tool, ToolResult
+from clis.tools.workspace import resolve_path
 from clis.utils.logger import get_logger
 from clis.utils.platform import is_windows
 
@@ -46,7 +47,7 @@ class GetFileInfoTool(Tool):
     def execute(self, path: str, include_hash: bool = False) -> ToolResult:
         """Execute get file info."""
         try:
-            path_obj = Path(path)
+            path_obj = resolve_path(path)
             
             if not path_obj.exists():
                 return ToolResult(
