@@ -314,19 +314,25 @@ def test_print_runner_shows_load_progress(monkeypatch, tmp_path):
     manager = ConfigManager(config_dir=tmp_path)
     seen = []
 
-    def fake_run_turn(self, query):
-        yield AgentEvent(type="status", content="loading ollama · starting · 2s", meta={"phase": "loading"})
-        yield AgentEvent(type="done", content="ok")
-
-    monkeypatch.setattr("clis.tui.print_runner.SessionAgent.run_turn", fake_run_turn)
     monkeypatch.setattr(
         "clis.tui.print_runner.click.echo",
         lambda message="", nl=True, err=False: seen.append((message, err)),
     )
+    finished = {"after_done": False}
+
+    def fake_run_turn_drains(self, query):
+        yield AgentEvent(type="status", content="loading ollama · starting · 2s", meta={"phase": "loading"})
+        yield AgentEvent(type="text", content="working", meta={"stream": "delta"})
+        yield AgentEvent(type="done", content="ok")
+        finished["after_done"] = True
+
+    monkeypatch.setattr("clis.tui.print_runner.SessionAgent.run_turn", fake_run_turn_drains)
     code = run_print("hello", config_manager=manager, verbose=False)
     assert code == 0
+    assert finished["after_done"] is True
     assert ("loading ollama · starting · 2s", True) in seen
     assert ("ok", False) in seen
+    assert ("working", False) not in seen
 
 
 def test_llamacpp_remove_clears_config_reference():
