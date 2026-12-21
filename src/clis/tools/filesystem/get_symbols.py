@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 from clis.tools.base import Tool, ToolResult
+from clis.tools.workspace import resolve_path
 from clis.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -79,7 +80,7 @@ class GetSymbolsTool(Tool):
             if symbol_types is None:
                 symbol_types = ["all"]
             
-            path_obj = Path(path).expanduser()
+            path_obj = resolve_path(path)
             
             if not path_obj.exists():
                 return ToolResult(
