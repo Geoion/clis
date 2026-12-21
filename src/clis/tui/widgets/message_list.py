@@ -56,6 +56,9 @@ class WelcomeSplash(Static):
 class MessageList(VerticalScroll):
     """Scrollable transcript of user / assistant / tool / shell-card messages."""
 
+    # Clicks scroll the transcript. Keyboard focus stays on the composer or selector.
+    can_focus = False
+
     def __init__(self, *children, **kwargs) -> None:
         super().__init__(*children, **kwargs)
         self._stream_role = ""
@@ -152,7 +155,9 @@ class MessageList(VerticalScroll):
         limit = 16000
         display = content if len(content) <= limit else content[:limit] + "\n… (truncated)"
         if role in ("user", "command", "assistant", "thinking"):
-            widget = TranscriptRow(display, role="thinking" if role == "thinking" else role, classes=css)
+            widget = TranscriptRow(
+                display, role="thinking" if role == "thinking" else role, classes=css
+            )
         else:
             widget = Static(display, classes=css, markup=False)
         self.mount(widget)
@@ -192,7 +197,9 @@ class MessageList(VerticalScroll):
 
     def finish_stream(self, role: str, content: str) -> None:
         """Settle the open row when it matches ``role``. Otherwise append the final text."""
-        row = self._stream_row if self._stream_role == role and self._stream_row is not None else None
+        row = (
+            self._stream_row if self._stream_role == role and self._stream_row is not None else None
+        )
         thought = ""
         if (
             self._stream_role == "thinking"
