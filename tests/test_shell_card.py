@@ -6,14 +6,14 @@ from rich.console import Console
 
 from clis.tui.shell_highlight import highlight_shell_command
 from clis.tui.shell_runner import ShellResult, run_in_user_shell
-from clis.tui.widgets.shell_card import render_shell_card
+from clis.tui.widgets.shell_card import _wrap_plain, render_shell_card
 
 
 def test_highlight_includes_prompt_and_command():
     text = highlight_shell_command('echo "hi" && ls -la')
     plain = text.plain
     assert plain.startswith("$ ")
-    assert 'echo' in plain
+    assert "echo" in plain
     assert '"hi"' in plain
     assert "&&" in plain
     assert "-la" in plain
@@ -30,7 +30,7 @@ def test_render_shell_card_adapts_width():
     lines = [f"line-{i}" for i in range(36)]
     for width in (60, 80, 100, 120):
         renderable = render_shell_card(
-            command='cd ~/Projects/clis && git status --short',
+            command="cd ~/Projects/clis && git status --short",
             output_lines=lines,
             width=width,
             expanded=False,
@@ -69,6 +69,17 @@ def test_render_shell_card_expanded_shows_all():
     assert "⌃O" not in out
     assert "line-0" in out
     assert "line-14" in out
+
+
+def test_wrap_keeps_spaces_and_indent():
+    line = "eskiyin           19337   0.0  0.0  /Applications/QQ.app/Contents/MacOS/QQ Helper"
+    pieces = _wrap_plain(line, 40)
+    assert pieces[0].startswith("eskiyin           19337")
+    assert "".join(pieces) == line
+    code = "    def foo(self, value):"
+    wrapped = _wrap_plain(code, 16)
+    assert wrapped[0].startswith("    def")
+    assert "".join(wrapped) == code
 
 
 def test_run_shell_includes_wall_time():
