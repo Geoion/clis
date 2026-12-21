@@ -126,6 +126,42 @@ class SearchReplaceTool(Tool):
                     error=f"Path does not exist: {path}"
                 )
             
+            from clis.native import replace_in_files
+
+            native = replace_in_files(
+                pattern,
+                replacement,
+                str(path_obj),
+                file_pattern=file_pattern,
+                regex=regex,
+                ignore_case=ignore_case,
+                dry_run=dry_run,
+                max_files=max_files,
+            )
+            if native is not None and not native.get("fallback"):
+                error = native.get("error")
+                if error:
+                    message = str(error)
+                    if regex:
+                        message = f"Invalid regex pattern: {message}"
+                    return ToolResult(success=False, output="", error=message)
+                modified_files = [
+                    {
+                        "path": str(item.get("path") or ""),
+                        "replacements": int(item.get("replacements") or 0),
+                        "preview": str(item.get("preview") or ""),
+                    }
+                    for item in (native.get("modified_files") or [])
+                ]
+                return self._result(
+                    pattern,
+                    replacement,
+                    modified_files,
+                    int(native.get("total_replacements") or 0),
+                    int(native.get("skipped_files") or 0),
+                    dry_run,
+                )
+
             # Compile pattern
             flags = re.IGNORECASE if ignore_case else 0
             try:
@@ -144,7 +180,9 @@ class SearchReplaceTool(Tool):
             if path_obj.is_file():
                 files_to_process = [path_obj]
             else:
-                files_to_process = list(path_obj.rglob(file_pattern))
+                from clis.tools.filesystem.walk import walk_files
+
+                files_to_process = walk_files(path_obj, file_pattern or "*", True)
             
             # Filter and process files
             modified_files = []
@@ -187,46 +225,14 @@ class SearchReplaceTool(Tool):
                         'preview': self._generate_preview(original_content, new_content, pattern)
                     })
                     total_replacements += count
-            
-            # Build output
-            if dry_run:
-                output = f"🔍 DRY RUN - Preview of changes (files will NOT be modified)\n\n"
-            else:
-                output = f"✓ Search and replace completed\n\n"
-            
-            output += f"Pattern: '{pattern}'\n"
-            output += f"Replacement: '{replacement}'\n"
-            output += f"Files modified: {len(modified_files)}\n"
-            output += f"Total replacements: {total_replacements}\n"
-            
-            if skipped_files > 0:
-                output += f"Files skipped: {skipped_files}\n"
-            
-            if modified_files:
-                output += f"\n{'='*70}\n"
-                output += "Modified files:\n"
-                output += f"{'='*70}\n\n"
-                
-                for i, file_info in enumerate(modified_files[:10], 1):  # Show first 10
-                    output += f"{i}. {file_info['path']} ({file_info['replacements']} replacement(s))\n"
-                    if file_info['preview']:
-                        output += f"   Preview: {file_info['preview']}\n"
-                
-                if len(modified_files) > 10:
-                    output += f"\n... and {len(modified_files) - 10} more file(s)\n"
-                
-                if dry_run:
-                    output += f"\n⚠️  To apply these changes, run with dry_run=false\n"
-            
-            return ToolResult(
-                success=True,
-                output=output,
-                metadata={
-                    'files_modified': len(modified_files),
-                    'total_replacements': total_replacements,
-                    'dry_run': dry_run,
-                    'modified_files': modified_files
-                }
+
+            return self._result(
+                pattern,
+                replacement,
+                modified_files,
+                total_replacements,
+                skipped_files,
+                dry_run,
             )
         
         except Exception as e:
@@ -237,6 +243,55 @@ class SearchReplaceTool(Tool):
                 error=f"Error during search and replace: {str(e)}"
             )
     
+    def _result(
+        self,
+        pattern: str,
+        replacement: str,
+        modified_files: List[Dict[str, Any]],
+        total_replacements: int,
+        skipped_files: int,
+        dry_run: bool,
+    ) -> ToolResult:
+        if dry_run:
+            output = f"🔍 DRY RUN - Preview of changes (files will NOT be modified)\n\n"
+        else:
+            output = f"✓ Search and replace completed\n\n"
+
+        output += f"Pattern: '{pattern}'\n"
+        output += f"Replacement: '{replacement}'\n"
+        output += f"Files modified: {len(modified_files)}\n"
+        output += f"Total replacements: {total_replacements}\n"
+
+        if skipped_files > 0:
+            output += f"Files skipped: {skipped_files}\n"
+
+        if modified_files:
+            output += f"\n{'='*70}\n"
+            output += "Modified files:\n"
+            output += f"{'='*70}\n\n"
+
+            for i, file_info in enumerate(modified_files[:10], 1):  # Show first 10
+                output += f"{i}. {file_info['path']} ({file_info['replacements']} replacement(s))\n"
+                if file_info['preview']:
+                    output += f"   Preview: {file_info['preview']}\n"
+
+            if len(modified_files) > 10:
+                output += f"\n... and {len(modified_files) - 10} more file(s)\n"
+
+            if dry_run:
+                output += f"\n⚠️  To apply these changes, run with dry_run=false\n"
+
+        return ToolResult(
+            success=True,
+            output=output,
+            metadata={
+                'files_modified': len(modified_files),
+                'total_replacements': total_replacements,
+                'dry_run': dry_run,
+                'modified_files': modified_files
+            }
+        )
+
     def _generate_preview(self, original: str, modified: str, pattern: str, max_length: int = 80) -> str:
         """Generate a preview of the first change."""
         # Find first difference
