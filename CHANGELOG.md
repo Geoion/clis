@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.9 (2026-12-22)
+
+- Tool cards highlight shell commands and source, keep spaces when wrapping, and number `read_file` output.
+- Permission prompts show a compact diff or the highlighted command, and Allow and Deny stay on screen.
+
 ## 0.2.8 (2026-12-22)
 
 - Context packing counts a whole conversation with one native tokenizer batch when that tokenizer is loaded.
