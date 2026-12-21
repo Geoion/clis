@@ -25,21 +25,30 @@ pub fn clear_tokenizer() {
 }
 
 pub fn tokenizer_loaded() -> bool {
-    TOKENIZER
-        .lock()
-        .map(|slot| slot.is_some())
-        .unwrap_or(false)
+    TOKENIZER.lock().map(|slot| slot.is_some()).unwrap_or(false)
 }
 
 pub fn count_tokens(text: &str) -> Result<usize, String> {
+    let counted = count_texts(&[text.to_string()])?;
+    counted
+        .into_iter()
+        .next()
+        .ok_or_else(|| "tokenizer returned no count".to_string())
+}
+
+pub fn count_texts(texts: &[String]) -> Result<Vec<usize>, String> {
     let slot = TOKENIZER
         .lock()
         .map_err(|_| "tokenizer lock poisoned".to_string())?;
     let tokenizer = slot
         .as_ref()
         .ok_or_else(|| "tokenizer is not loaded".to_string())?;
-    let encoding = tokenizer
-        .encode(text, false)
-        .map_err(|err| err.to_string())?;
-    Ok(encoding.len())
+    let mut counts = Vec::with_capacity(texts.len());
+    for text in texts {
+        let encoding = tokenizer
+            .encode(text.as_str(), false)
+            .map_err(|err| err.to_string())?;
+        counts.push(encoding.len());
+    }
+    Ok(counts)
 }
