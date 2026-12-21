@@ -326,9 +326,7 @@ class ClisApp(App):
         nxt = order[(idx + 1) % len(order)]
         try:
             self.theme = nxt
-            self.query_one("#messages", MessageList).add_message(
-                "system", f"Theme: {nxt}"
-            )
+            self.query_one("#messages", MessageList).add_message("system", f"Theme: {nxt}")
         except Exception:
             self.ansi_color = not self.ansi_color
             self.query_one("#messages", MessageList).add_message(
@@ -544,8 +542,7 @@ class ClisApp(App):
 
                 presences = detect_local_runtimes()
                 status = {
-                    item.provider: ("running" if item.running else "stopped")
-                    for item in presences
+                    item.provider: ("running" if item.running else "stopped") for item in presences
                 }
                 self.call_from_thread(self._apply_runtime_probe, gen, status, True)
                 return
@@ -673,9 +670,7 @@ class ClisApp(App):
             return
         if composer.input.text.strip():
             composer.clear_input()
-            self.query_one("#messages", MessageList).add_message(
-                "system", "Input cleared."
-            )
+            self.query_one("#messages", MessageList).add_message("system", "Input cleared.")
         elif composer.mode == "command":
             composer.leave_command_mode()
         else:
@@ -710,7 +705,9 @@ class ClisApp(App):
             if len(rows) >= 40:
                 break
         if not rows:
-            rows.append(SlashCompletion(prefix or ".", prefix or ".", "No matching file", prefix, "run"))
+            rows.append(
+                SlashCompletion(prefix or ".", prefix or ".", "No matching file", prefix, "run")
+            )
         self._selector_kind = "mention"
         self._mention_prefix = prefix
         self.query_one("#input-panel", InputPanel).show_selector()
@@ -720,19 +717,36 @@ class ClisApp(App):
         """Ask before a write or a command."""
         from clis.tui.commands import SlashCompletion
 
+        tool = str(event.meta.get("tool") or "")
+        params = event.meta.get("params")
+        arguments = params if isinstance(params, dict) else {}
         preview = str(event.meta.get("preview") or "")
-        question = event.content
-        if preview:
-            question = question + "\n" + preview[:1200]
+        preview_command = False
+        if tool == "execute_command":
+            preview = str(arguments.get("command") or "").strip() or "(empty command)"
+            preview_command = True
         rows = [
             SlashCompletion("allow_once", "Allow once", "Run this call", "allow_once", "run"),
-            SlashCompletion("allow_session", "Allow session", "Allow this tool for the session", "allow_session", "run"),
+            SlashCompletion(
+                "allow_session",
+                "Allow session",
+                "Allow this tool for the session",
+                "allow_session",
+                "run",
+            ),
             SlashCompletion("deny", "Deny", "Refuse this call", "deny", "run"),
         ]
         self._selector_kind = "permission"
         self._pending_permission = True
         self.query_one("#input-panel", InputPanel).show_selector()
-        self._selector().open_choices("Confirm", question, rows, kind="permission")
+        self._selector().open_choices(
+            event.content or "Confirm",
+            "",
+            rows,
+            kind="permission",
+            preview=preview,
+            preview_command=preview_command,
+        )
         self.query_one("#status", StatusBar).update_status(state="confirm")
 
     def _compact_now(self) -> str:
@@ -1030,14 +1044,19 @@ class ClisApp(App):
                     return
                 self._show_selector_view("/config", body)
                 return
-        if key == "runtime" and arg.split()[:1] and arg.split()[0] in (
-            "install",
-            "upgrade",
-            "start",
-            "stop",
-            "models",
-            "pull",
-            "rm",
+        if (
+            key == "runtime"
+            and arg.split()[:1]
+            and arg.split()[0]
+            in (
+                "install",
+                "upgrade",
+                "start",
+                "stop",
+                "models",
+                "pull",
+                "rm",
+            )
         ):
             text = self._apply_slash("runtime", arg)
             self._show_selector_view("/runtime", text)
