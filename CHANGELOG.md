@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.7 (2026-12-21)
+
+- Relative filesystem tool paths resolve against the session directory.
+- `clis -p` prints the final answer on stdout, keeps draining until the session is saved, and leaves the reading status when a tool call starts.
+
 ## 0.2.6 (2026-12-21)
 
 - Opening the TUI or running `clis -p` starts the configured runtime immediately and shows load progress. Ollama also loads the configured model before the first message.
