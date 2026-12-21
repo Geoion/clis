@@ -18,6 +18,8 @@ from typing import Optional
 from textual import work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
+from textual.events import Click
+from textual.widget import Widget
 
 from clis.agent.permissions import is_plan_confirmation
 from clis.agent.session_agent import AgentEvent, SessionAgent
@@ -259,7 +261,7 @@ class ClisApp(App):
         if info.is_warp:
             self.query_one("#messages", MessageList).add_message("system", warp_hint_message())
 
-        self.query_one("#composer", Composer).focus_input()
+        self._restore_keyboard_focus()
         self._sync_composer_cwd()
         self._ensure_runtime()
 
@@ -680,6 +682,37 @@ class ClisApp(App):
 
     def _selector(self) -> SlashSelector:
         return self.query_one("#slash-selector", SlashSelector)
+
+    def _keyboard_target(self) -> Widget:
+        """Widget that should own keys: the open selector, otherwise the composer."""
+        selector = self._selector()
+        if selector.is_open:
+            return selector
+        return self.query_one("#composer", Composer).input
+
+    def _restore_keyboard_focus(self) -> None:
+        """Put keys back on the composer or the open selector."""
+        try:
+            target = self._keyboard_target()
+        except Exception:
+            return
+        if self.screen.focused is not target:
+            target.focus()
+
+    def on_app_focus(self) -> None:
+        """Switching back from another window or tab restores the input focus."""
+        self.call_after_refresh(self._restore_keyboard_focus)
+
+    def on_click(self, event: Click) -> None:
+        """A click that reactivates the window must not leave keys on the transcript."""
+        try:
+            target = self._keyboard_target()
+        except Exception:
+            return
+        clicked = event.widget
+        if clicked is not None and (clicked is target or target in clicked.ancestors):
+            return
+        self.call_after_refresh(self._restore_keyboard_focus)
 
     def _open_mentions(self, prefix: str) -> None:
         """Replace the composer with a file list for an @ mention."""
