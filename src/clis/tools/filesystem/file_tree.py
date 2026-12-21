@@ -9,6 +9,7 @@ from typing import Any, Dict, Optional
 
 from clis.tools.base import Tool, ToolResult
 from clis.tools.utils import has_command
+from clis.tools.workspace import resolve_path
 from clis.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -56,7 +57,7 @@ class FileTreeTool(Tool):
                 show_hidden: bool = False, pattern: Optional[str] = None) -> ToolResult:
         """Execute file tree."""
         try:
-            path_obj = Path(path)
+            path_obj = resolve_path(path)
             if not path_obj.exists():
                 return ToolResult(
                     success=False,
@@ -66,7 +67,7 @@ class FileTreeTool(Tool):
             
             # Try using tree command if available
             if has_command("tree"):
-                return self._tree_with_command(path, max_depth, show_hidden, pattern)
+                return self._tree_with_command(str(path_obj), max_depth, show_hidden, pattern)
             
             # Fallback: custom implementation
             output = self._build_tree(path_obj, max_depth, show_hidden, pattern)
@@ -99,7 +100,7 @@ class FileTreeTool(Tool):
             return ToolResult(success=True, output=result.stdout)
         else:
             # Fallback to custom implementation
-            output = self._build_tree(Path(path), max_depth, show_hidden, pattern)
+            output = self._build_tree(resolve_path(path), max_depth, show_hidden, pattern)
             return ToolResult(success=True, output=output)
     
     def _build_tree(self, path: Path, max_depth: int, show_hidden: bool,
