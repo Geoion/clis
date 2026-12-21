@@ -146,7 +146,9 @@ class LSPDefinitionTool(Tool):
             # Method 2: Search for symbol in project
             if not results:
                 # Search across all Python files
-                python_files = list(project_root.rglob('*.py'))
+                from clis.tools.filesystem.walk import walk_files
+
+                python_files = walk_files(project_root, "*.py", True)
                 
                 for py_file in python_files[:100]:  # Limit to 100 files
                     # Skip common ignore patterns
