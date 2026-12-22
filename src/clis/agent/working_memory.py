@@ -448,6 +448,25 @@ Result: {result}
             'phase_progress': self.phase_progress,
         }
     
+    def snapshot(self) -> Dict:
+        """Return the short fields restored after a session resume."""
+        return {
+            "files_read": list(dict.fromkeys(self.files_read))[-24:],
+            "files_written": list(self.files_written)[-24:],
+            "known_facts": list(self.known_facts)[-10:],
+        }
+
+    def restore(self, data: Optional[Dict]) -> None:
+        """Reload a snapshot saved on the session."""
+        if not data:
+            return
+        for path in data.get("files_read") or []:
+            self.add_file_read(str(path))
+        for path in data.get("files_written") or []:
+            self.add_file_written(str(path))
+        for fact in data.get("known_facts") or []:
+            self.add_known_fact(str(fact))
+
     def clear(self):
         """Clear working memory."""
         self.files_read.clear()
@@ -456,5 +475,6 @@ Result: {result}
         self.tools_used.clear()
         self._files_read_set.clear()
         self._files_written_set.clear()
+        self.known_facts.clear()
         self.current_phase = "initialization"
         self.phase_progress = "0/0"
