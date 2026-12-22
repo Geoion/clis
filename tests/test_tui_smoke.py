@@ -184,6 +184,34 @@ def test_assistant_markdown_uses_code_theme():
     assert getattr(renderable, "code_theme", "") in ("monokai", "ansi_light")
 
 
+def test_user_row_keeps_prompt_marker():
+    from rich.console import Console
+
+    from clis.tui.widgets.transcript import TranscriptRow
+
+    row = TranscriptRow("split the input from the reply", role="user")
+    console = Console(width=60, record=True, highlight=False)
+    with console.capture() as capture:
+        console.print(row.render())
+    plain = capture.get()
+    assert "❯" in plain
+    assert "split the input from the reply" in plain
+    assistant = TranscriptRow("split the input from the reply", role="assistant")
+    with console.capture() as capture:
+        console.print(assistant.render())
+    assert "❯" not in capture.get()
+
+
+def test_user_message_background_follows_theme():
+    from clis.tui.theme import user_message_background
+
+    assert user_message_background("textual-ansi", "dark") == "ansi_bright_black"
+    assert user_message_background("textual-ansi", "unknown") == "ansi_bright_black"
+    assert user_message_background("textual-ansi", "light") == "ansi_white"
+    assert user_message_background("textual-dark", "light") == "#373737"
+    assert user_message_background("textual-light", "dark") == "#f0f0f0"
+
+
 def test_slash_completes_effort_and_config():
     from clis.tui.commands import SlashContext, menu_footer
 
@@ -734,5 +762,74 @@ def test_window_return_keeps_composer_and_permission_focus(tmp_path):
             await pilot.press("down")
             await pilot.pause()
             assert selector.index == before + 1
+
+    asyncio.run(_t())
+
+
+def test_composer_empty_line_shows_prompt(tmp_path):
+    """The empty composer line reads ❯ / for commands."""
+    from clis.config import ConfigManager
+
+    async def _t():
+        app = ClisApp(config_manager=ConfigManager(tmp_path))
+        async with app.run_test(size=(80, 24)) as pilot:
+            composer = app.query_one("#composer")
+            prompt = str(composer.query_one("#composer-prompt").renderable)
+            placeholder = str(composer.query_one("#composer-placeholder").renderable)
+            assert "❯" in prompt
+            assert placeholder == "/ for commands"
+            composer.focus_input()
+            await pilot.pause()
+            await pilot.press("h")
+            await pilot.pause()
+            assert composer.input.text == "h"
+            assert composer.query_one("#composer-placeholder").display is False
+            composer.clear_input()
+            await pilot.pause()
+            await pilot.press("/")
+            await pilot.pause()
+            selector = app.query_one("#slash-selector")
+            draft = str(selector.query_one("#selector-draft").renderable)
+            assert selector.is_open
+            assert "❯" in draft
+            assert "/" in draft
+
+    asyncio.run(_t())
+
+
+def test_sent_user_message_uses_filled_bar(tmp_path):
+    """A sent user message is a ❯ row on a filled bar."""
+    from clis.config import ConfigManager
+    from clis.tui.widgets.transcript import TranscriptRow
+
+    async def _t():
+        app = ClisApp(config_manager=ConfigManager(tmp_path))
+        async with app.run_test(size=(80, 24)) as pilot:
+            composer = app.query_one("#composer")
+            prompt = str(composer.query_one("#composer-prompt").renderable)
+            assert "❯" in prompt
+            messages = app.query_one("#messages")
+            messages.add_message("user", "split the input from the reply")
+            messages.add_message("assistant", "the reply stays on the terminal background")
+            await pilot.pause()
+            user = app.query_one("TranscriptRow.msg-user", TranscriptRow)
+            assistant = app.query_one("TranscriptRow.msg-assistant", TranscriptRow)
+            from rich.console import Console
+
+            console = Console(width=60, record=True, highlight=False)
+            with console.capture() as capture:
+                console.print(user.render())
+            assert "❯" in capture.get()
+            assert user.styles.background != assistant.styles.background
+            filled = user.styles.background
+            assert filled.hex.lower() in (
+                "#808080",
+                "#ffffff",
+                "#373737",
+                "#f0f0f0",
+            ) or filled.ansi in (
+                7,
+                8,
+            )
 
     asyncio.run(_t())
