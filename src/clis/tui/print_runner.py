@@ -129,6 +129,15 @@ def run_print(
                 preview = event.content[:200].replace("\n", " ")
                 click.echo(f"[result] {preview}", err=True)
         _end_stream_line()
+        try:
+            from clis.agent.task_memory import complete_session, persist_session_memory
+
+            persist_session_memory(session)
+            if code == 0:
+                complete_session(session)
+            session_manager.save(session)
+        except Exception:
+            pass
         if code == 0 and final:
             click.echo(final)
         return code
