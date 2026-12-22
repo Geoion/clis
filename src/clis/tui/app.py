@@ -80,6 +80,7 @@ class ClisApp(App):
         # High-priority so these work even when ComposerInput is focused.
         # This replaces Textual's default Ctrl+C quit.
         Binding("ctrl+c", "ctrl_c", "Clear or quit", show=False, priority=True),
+        Binding("super+c", "copy_selection", "Copy", show=False, priority=True),
         Binding("escape", "cancel_turn", "Cancel", show=False, priority=True),
         Binding("ctrl+d", "quit_app", "Quit", show=False, priority=True),
         Binding("ctrl+t", "toggle_thinking_visibility", "Thinking", show=False, priority=True),
@@ -234,6 +235,16 @@ class ClisApp(App):
             rate=self._token_rate,
             todos=sum(1 for item in (self.session.todos or []) if item.get("status") != "done"),
         )
+        self._sync_prompt_wait()
+
+    def _sync_prompt_wait(self) -> None:
+        """Mirror the live wait phrase onto the prompt strip, after the path."""
+        try:
+            status = self.query_one("#status", StatusBar)
+            tags = self.query_one("#prompt-tags", PromptTags)
+        except Exception:
+            return
+        tags.set_wait(status.wait_label())
 
     def on_mount(self) -> None:
         from clis.utils.timing import log_startup, mark
@@ -254,6 +265,9 @@ class ClisApp(App):
             state="idle",
         )
         self._refresh_prompt_tags()
+        from clis.tui.macos_icon import apply_clis_dock_icon
+
+        apply_clis_dock_icon()
         if self.session.messages:
             self._replay_session()
 
@@ -626,12 +640,31 @@ class ClisApp(App):
         event.stop()
         self.action_ctrl_c()
 
+    def action_copy_selection(self) -> None:
+        """Copy the current composer or transcript selection."""
+        self._copy_current_selection()
+
+    def _copy_current_selection(self) -> bool:
+        from clis.tui.clipboard import copy_text
+
+        composer = self.query_one("#composer", Composer)
+        selected = composer.input.selected_text
+        if not selected:
+            selected = self.query_one("#messages", MessageList).selected_text()
+        if not selected:
+            return False
+        copy_text(selected, self)
+        self._ctrl_c_quit_armed = False
+        return True
+
     def action_ctrl_c(self) -> None:
-        """Clear a non-empty draft. Quit only when the next press finds it empty."""
+        """Copy a selection, otherwise clear a draft or quit on the next press."""
         selector = self._selector()
         if selector.is_open:
             selector.close()
             self._ctrl_c_quit_armed = False
+            return
+        if self._copy_current_selection():
             return
         composer = self.query_one("#composer", Composer)
         messages = self.query_one("#messages", MessageList)
