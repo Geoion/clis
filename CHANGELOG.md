@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.11 (2026-12-22)
+
+- The composer line starts with ❯, and an empty composer reads ❯ / for commands. The slash selector draft uses the same marker.
+- A sent user message keeps a ❯ marker on a filled bar, so it stays separate from the assistant reply.
+
 ## 0.2.10 (2026-12-22)
 
 - Returning to the TUI from another window or tab keeps keys on the composer, or on the selector when it is open. Clicking the transcript leaves that focus in place.
