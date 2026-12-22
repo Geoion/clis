@@ -48,6 +48,10 @@ def format_wait_status(
 ) -> str:
     """One status-bar phrase for the current wait."""
     occupancy = format_occupancy(packed_tokens, window) if window else ""
+    if phase == "starting":
+        return "starting"
+    if phase == "preparing":
+        return "preparing runtime"
     if phase == "packing":
         return "packing"
     if phase == "compacting":
