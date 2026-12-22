@@ -513,6 +513,11 @@ class LocalToolLoop:
         cancelled,
         sessions_dir,
     ) -> Generator[AgentEvent, None, None]:
+        yield AgentEvent(
+            type="status",
+            content=format_wait_status(phase="starting"),
+            meta={"phase": "starting"},
+        )
         config = self.config_manager.load_llm_config()
         from clis.agent.runtime_ctl import probe_running_window
         from clis.agent.runtime_manager import RuntimeResult, iter_runtime_preload
@@ -539,6 +544,11 @@ class LocalToolLoop:
                 yield AgentEvent(type="error", content=loaded.message or "Runtime is not ready.")
                 return
 
+        yield AgentEvent(
+            type="status",
+            content=format_wait_status(phase="preparing"),
+            meta={"phase": "preparing"},
+        )
         bind_runtime(config)
         provider = build_local_provider(config)
         desired = resolve_desired_window(config)
