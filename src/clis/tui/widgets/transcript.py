@@ -1,6 +1,7 @@
 """Transcript rows.
 
-User and assistant text are plain markdown, with no filled background.
+User text is markdown beside a ❯ marker on a filled bar.
+Assistant text is plain markdown.
 Tool calls use the same bordered execution frame as shell output.
 """
 
@@ -12,6 +13,7 @@ from typing import Any, Dict, List, Optional
 from rich.console import RenderableType
 from rich.markdown import Markdown
 from rich.style import Style
+from rich.table import Table
 from rich.text import Text
 from textual.reactive import reactive
 from textual.timer import Timer
@@ -19,6 +21,7 @@ from textual.widget import Widget
 
 from clis.tui.code_display import format_tool_output, markdown_code_theme
 from clis.tui.shell_highlight import highlight_shell_command
+from clis.tui.theme import user_message_background
 from clis.tui.widgets.shell_card import render_output_frame
 
 # Oh My Pi's unicode status spinner (~12.5 fps).
@@ -161,6 +164,20 @@ class TranscriptRow(Widget):
         self.role = role
         self.live = live
 
+    def on_mount(self) -> None:
+        self.apply_user_background()
+
+    def apply_user_background(self) -> None:
+        """Paint the Claude Code user-message bar for the active theme."""
+        if self.role != "user":
+            return
+        theme_name = "textual-ansi"
+        try:
+            theme_name = str(self.app.theme or theme_name)
+        except Exception:
+            pass
+        self.styles.background = user_message_background(theme_name)
+
     def seal(self) -> None:
         """Stop the live plain-text render and parse markdown once."""
         if not self.live:
@@ -172,13 +189,22 @@ class TranscriptRow(Widget):
         thinking = self.role == "thinking"
         style = Style(italic=True, dim=True) if thinking else Style()
         if self.live or _open_fence(self.body or ""):
-            return Text(self.body or "", style=style)
-        return Markdown(
-            self.body or "",
-            style=style,
-            code_theme=markdown_code_theme(),
-            inline_code_theme=markdown_code_theme(),
-        )
+            body: RenderableType = Text(self.body or "", style=style)
+        else:
+            body = Markdown(
+                self.body or "",
+                style=style,
+                code_theme=markdown_code_theme(),
+                inline_code_theme=markdown_code_theme(),
+            )
+        if self.role != "user":
+            return body
+        # Claude Code prefixes the first line with a dim ❯ and a space.
+        row = Table.grid(expand=True)
+        row.add_column(width=2, no_wrap=True)
+        row.add_column(ratio=1)
+        row.add_row(Text("❯ ", style=Style(dim=True)), body)
+        return row
 
 
 class ToolCard(Widget):
