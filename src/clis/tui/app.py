@@ -1205,7 +1205,7 @@ class ClisApp(App):
         self._pending_shell_card = messages.add_shell_pending(
             command, artifact=self._shell_artifact
         )
-        self.query_one("#status", StatusBar).update_status(state="running")
+        self.query_one("#status", StatusBar).update_status(state="running command")
         composer = self.query_one("#composer", Composer)
         composer.busy = True
         self._turn_active = True
@@ -1242,7 +1242,13 @@ class ClisApp(App):
         """Start an LLM agent turn from agent mode (or slash-routed agent path)."""
         messages = self.query_one("#messages", MessageList)
         messages.add_message("user", text)
-        self.query_one("#status", StatusBar).update_status(state="running")
+        status = self.query_one("#status", StatusBar)
+        if self._runtime_loading and (
+            status._state.startswith("loading") or status._state in ("loading", "starting")
+        ):
+            status.update_status(state=status._state or "loading")
+        else:
+            status.update_status(state="starting")
         composer = self.query_one("#composer", Composer)
         composer.busy = True
         self._turn_active = True
@@ -1268,7 +1274,12 @@ class ClisApp(App):
             messages.seal_stream()
             return
         if event.type == "status":
-            self.query_one("#status", StatusBar).update_status(state=event.content or "running")
+            status = self.query_one("#status", StatusBar)
+            content = event.content or "starting"
+            current = status._state or ""
+            if content == "starting" and (current.startswith("loading") or current == "loading"):
+                return
+            status.update_status(state=content)
             occupancy = event.meta.get("occupancy")
             packed = event.meta.get("packed_tokens")
             window = event.meta.get("window")
@@ -1359,9 +1370,14 @@ class ClisApp(App):
 
     def _show_load_status(self, text: str) -> None:
         self._runtime_loading = True
+        status = self.query_one("#status", StatusBar)
+        phrase = text or "loading"
         if self._turn_active:
+            current = status._state or ""
+            if current in ("starting", "loading", "running") or current.startswith("loading"):
+                status.update_status(state=phrase)
             return
-        self.query_one("#status", StatusBar).update_status(state=text or "loading")
+        status.update_status(state=phrase)
 
     def _finish_runtime_load(self, ok: bool, message: str) -> None:
         self._runtime_loading = False
