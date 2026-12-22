@@ -117,7 +117,7 @@ class PromptTags(Horizontal):
     """
     Warp-style input prompt tags above the composer.
 
-    Shows branch, cwd, and model as pills.
+    Shows branch, cwd, wait state, and model as pills.
     """
 
     DEFAULT_CSS = """
@@ -139,6 +139,9 @@ class PromptTags(Horizontal):
     def compose(self) -> ComposeResult:
         yield Static("", id="prompt-tags-row", markup=True)
 
+    def on_resize(self) -> None:
+        self._render_row()
+
     def refresh_tags(
         self,
         cwd: Optional[str] = None,
@@ -148,19 +151,80 @@ class PromptTags(Horizontal):
         todos: Optional[int] = None,
     ) -> None:
         """Recompute context tags. ``rate`` is tok/s, shown after the folder."""
+        if cwd is not None:
+            self._cwd = cwd
+        if model is not None:
+            self._model = model
         if rate is not None:
             self._rate = rate
         if todos is not None:
             self._todos = todos
-        tags = collect_context_tags(cwd=cwd, model=model, session_id=session_id)
-        parts: List[str] = []
+        self._tags = collect_context_tags(
+            cwd=getattr(self, "_cwd", None),
+            model=getattr(self, "_model", None),
+            session_id=session_id,
+        )
+        self._render_row()
+
+    def set_wait(self, wait: str) -> None:
+        """Show the current wait phrase immediately after the file path."""
+        wait = wait or ""
+        if wait == getattr(self, "_wait", ""):
+            return
+        self._wait = wait
+        self._render_row()
+
+    def _render_row(self) -> None:
+        tags = getattr(self, "_tags", None)
+        if not tags:
+            return
         shown_rate = getattr(self, "_rate", "")
         open_todos = getattr(self, "_todos", 0)
+        wait = getattr(self, "_wait", "")
+        path_budget = self._path_budget(tags, shown_rate, open_todos, wait)
+        parts: List[str] = []
         for tag in tags:
-            parts.append(tag.render_markup())
+            value = tag.value
+            if tag.key == "path" and path_budget and len(value) > path_budget:
+                value = "…" + value[-(path_budget - 1) :] if path_budget > 1 else "…"
+            shown = ContextTag(tag.key, tag.label, value, tag.tone)
+            parts.append(shown.render_markup())
+            if tag.key == "path" and wait:
+                parts.append(f"[bold]{wait}[/]")
             if tag.key == "path" and shown_rate:
                 parts.append(f"[dim]{shown_rate}[/]")
         if open_todos:
             parts.append(f"[dim]todo {open_todos}[/]")
         sep = "[dim] · [/]"
         self.query_one("#prompt-tags-row", Static).update(sep.join(parts))
+
+    def _path_budget(
+        self,
+        tags: List[ContextTag],
+        rate: str,
+        todos: int,
+        wait: str,
+    ) -> int:
+        row = self.query_one("#prompt-tags-row", Static)
+        width = row.size.width
+        if width <= 0:
+            return 0
+        used = 0
+        path_len = 0
+        pieces = 0
+        for tag in tags:
+            text = f"{tag.label} {tag.value}".strip() if tag.label else tag.value
+            if tag.key == "path":
+                path_len = len(text)
+            else:
+                used += len(text)
+            pieces += 1
+        extras = [item for item in (wait, rate, f"todo {todos}" if todos else "") if item]
+        used += sum(len(item) for item in extras)
+        pieces += len(extras)
+        if pieces > 1:
+            used += 3 * (pieces - 1)
+        room = width - used
+        if path_len <= room:
+            return 0
+        return max(1, room)
