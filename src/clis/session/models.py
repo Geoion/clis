@@ -13,7 +13,6 @@ from uuid import uuid4
 
 from pydantic import BaseModel, Field, model_validator
 
-
 MessageRole = Literal["user", "assistant", "tool", "system"]
 
 
@@ -36,6 +35,30 @@ class Message(BaseModel):
     meta: Dict[str, Any] = Field(default_factory=dict)
 
 
+class TaskState(BaseModel):
+    """Short session memory that survives compaction and resume."""
+
+    goal: str = ""
+    constraints: List[str] = Field(default_factory=list)
+    files_read: List[str] = Field(default_factory=list)
+    files_written: List[str] = Field(default_factory=list)
+    facts: List[Dict[str, Any]] = Field(default_factory=list)
+    status: str = "active"
+    updated_at: str = Field(default_factory=_utc_now)
+    inject_state: bool = False
+    compacted: bool = False
+    wrote_todos: bool = False
+    marks: List[Dict[str, Any]] = Field(default_factory=list)
+
+
+class WorkingMemorySnapshot(BaseModel):
+    """Working-memory fields restored after a session resume."""
+
+    files_read: List[str] = Field(default_factory=list)
+    files_written: List[str] = Field(default_factory=list)
+    known_facts: List[str] = Field(default_factory=list)
+
+
 class Session(BaseModel):
     """Persisted conversation session.
 
@@ -53,6 +76,8 @@ class Session(BaseModel):
     permission_mode: str = "default"
     todos: List[Dict[str, Any]] = Field(default_factory=list)
     title: Optional[str] = None
+    task_state: TaskState = Field(default_factory=TaskState)
+    working_memory: WorkingMemorySnapshot = Field(default_factory=WorkingMemorySnapshot)
 
     @model_validator(mode="after")
     def _migrate_tree(self) -> "Session":
@@ -203,6 +228,4 @@ class Session(BaseModel):
             return ""
         from clis.session.transcript import render_transcript
 
-        return render_transcript(
-            self.messages, max_messages=max_messages, max_chars=max_chars
-        )
+        return render_transcript(self.messages, max_messages=max_messages, max_chars=max_chars)
