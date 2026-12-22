@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.14 (2026-12-23)
+
+- The status bar is two rows tall, so the wait phrase paints above the bottom rule. On a narrow terminal the path shrinks first and the wait stays visible. The same wait phrase also appears after the file path above the composer.
+- Drag across the transcript to select text, then copy with Cmd+C or Ctrl+C. A composer selection copies the same way. Wide characters use terminal cell columns.
+- On macOS the TUI sets the Dock icon to a CLIS mark, because Homebrew and python.org launch `clis` through `Python.app`.
+
 ## 0.2.13 (2026-12-23)
 
 - Sessions keep a short task state: goal, later constraints, todos, files written, and facts from tool results. Compaction and `--resume` put that state back into the prompt. `clis memory` reads the live notes under `~/.clis/task_memory/`.
