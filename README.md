@@ -4,7 +4,7 @@ Local coding agent for Ollama, Strata, Unsloth, and llama.cpp.
 
 [![Python Version](https://img.shields.io/badge/python-3.8%2B-blue)](https://www.python.org/downloads/)
 [![License](https://img.shields.io/badge/license-Apache%202.0-green)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.2.12-orange)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.2.13-orange)](CHANGELOG.md)
 
 CLIS runs against a local LLM on this machine: Ollama, Strata, Unsloth, or llama.cpp.
 
@@ -145,7 +145,9 @@ clis memory similar "query"
 
 `clis skill` also has `edit`, `validate`, `test`, and `install`. `clis memory` also has `show`, `stats`, and `cleanup`.
 
-Sessions are stored under `~/.clis/sessions/`. Each session keeps a task note that is sent with later turns in that session. `clis memory` searches older task records. It does not replace the session transcript.
+Memory has five layers. The session transcript stays in `~/.clis/sessions/<id>.json`, and `~/.clis/sessions/index.json` lists id, cwd, title, and open todos so `--continue` and `/resume` do not parse every session file. Each session also keeps a short task state: goal, later constraints, todos, files written, and facts from tool results. The same state is written as a markdown note under `~/.clis/task_memory/`. Working memory keeps a short snapshot of recent files and facts on the session so `--resume` can restore it. An optional `.clis/MEMORY.md` in the workspace is loaded with `AGENTS.md`, `CLAUDE.md`, and `.cursorrules`, with its own character cap. Other sessions stay out of a new conversation unless the query asks to continue earlier work or clearly matches a recent goal in the same workspace; then at most two short records are injected.
+
+Compaction and `--resume` put the short session state back into the prompt on the first step of that turn. Later tool steps in the same turn leave the cached user prefix unchanged. Ordinary later turns still rely on the session transcript. `clis memory list`, `search`, and `similar` read the live notes under `~/.clis/task_memory/`. `clis memory cleanup` archives completed notes after the retention period and keeps failed session notes for `--resume`. The old `.clis_memory` directory is imported when present and is no longer the live write location.
 
 ## Tools
 
