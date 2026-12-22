@@ -403,6 +403,7 @@ def _run_scripted(
     monkeypatch.setattr("clis.agent.runtime_ctl.probe_running_window", lambda config: None)
     monkeypatch.setattr("clis.agent.local_loop.build_local_provider", lambda config: provider)
     monkeypatch.setattr("clis.agent.local_loop._task_text", lambda session, query: "task")
+    monkeypatch.setattr("clis.agent.task_memory.get_clis_dir", lambda: tmp_path)
     loop = LocalToolLoop(
         ConfigManager(config_dir=tmp_path),
         _loop_tools(),
@@ -453,6 +454,7 @@ def test_deny_leaves_the_file_unchanged(tmp_path: Path, monkeypatch):
     monkeypatch.setattr("clis.agent.runtime_ctl.probe_running_window", lambda config: None)
     monkeypatch.setattr("clis.agent.local_loop.build_local_provider", lambda config: provider)
     monkeypatch.setattr("clis.agent.local_loop._task_text", lambda session, query: "task")
+    monkeypatch.setattr("clis.agent.task_memory.get_clis_dir", lambda: tmp_path)
     loop = LocalToolLoop(
         ConfigManager(config_dir=tmp_path),
         _loop_tools(),
@@ -658,6 +660,7 @@ def test_retry_stops_after_cancel(tmp_path: Path, monkeypatch):
     monkeypatch.setattr("clis.agent.runtime_ctl.probe_running_window", lambda config: None)
     monkeypatch.setattr("clis.agent.local_loop.build_local_provider", lambda config: provider)
     monkeypatch.setattr("clis.agent.local_loop._task_text", lambda session, query: "task")
+    monkeypatch.setattr("clis.agent.task_memory.get_clis_dir", lambda: tmp_path)
     flag = {"stop": False}
 
     def cancelled() -> bool:
