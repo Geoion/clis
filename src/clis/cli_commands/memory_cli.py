@@ -217,8 +217,21 @@ def search(query: str, content: bool, regex: bool):
         console.print("[yellow]Content search feature under development...[/yellow]")
         return
     
-    # Simple description search
+    from clis.agent.task_memory import search_index
+
     results = manager.search_tasks(query)
+    seen = {item.get("id") for item in results}
+    for item in search_index(query, limit=20):
+        task_id = str(item.get("id") or "")
+        if task_id and task_id not in seen:
+            results.append(
+                {
+                    "id": task_id,
+                    "description": item.get("goal") or item.get("title") or task_id,
+                    "status": item.get("status") or "active",
+                }
+            )
+            seen.add(task_id)
     
     if not results:
         console.print(f"[yellow]No tasks found matching '{query}'[/yellow]")
@@ -620,6 +633,21 @@ def similar(query: str, top_k: int, min_similarity: float):
     from clis.agent.memory_manager import MemoryManager
     
     try:
+        from clis.agent.task_memory import search_index
+
+        keyword_hits = search_index(query, limit=top_k)
+        if keyword_hits:
+            console.print("[dim]Search Mode: keyword[/dim]\n")
+            table = Table(title="Similar Tasks")
+            table.add_column("#", style="dim")
+            table.add_column("Task ID", style="cyan")
+            table.add_column("Description")
+            for i, item in enumerate(keyword_hits, 1):
+                table.add_row(str(i), str(item.get("id") or ""), str(item.get("goal") or "")[:80])
+            console.print(table)
+            console.print("\n💡 View details: [cyan]clis memory show <task_id>[/cyan]")
+            return
+
         vector_search = VectorSearch()
         
         # Display search information
