@@ -51,3 +51,24 @@ def preferred_textual_theme(appearance: Optional[Appearance] = None) -> str:
     """
     _ = appearance or detect_appearance()
     return "textual-ansi"
+
+
+def user_message_background(
+    theme_name: Optional[str] = None,
+    appearance: Optional[Appearance] = None,
+) -> str:
+    """
+    Fill behind a sent user message.
+
+    ANSI themes follow Claude Code's dark-ansi / light-ansi tokens. Dark and
+    light Textual themes use Claude Code's rgb greys.
+    """
+    name = theme_name or preferred_textual_theme()
+    look = appearance or detect_appearance()
+    if name == "textual-light":
+        return "#f0f0f0"
+    if name == "textual-ansi" and look == "light":
+        return "ansi_white"
+    if name == "textual-dark":
+        return "#373737"
+    return "ansi_bright_black"
