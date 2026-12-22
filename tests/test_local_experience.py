@@ -53,6 +53,19 @@ def test_occupancy_and_wait_status_text():
     assert bar._state == reading
 
 
+def test_turn_announces_wait_phases(tmp_path: Path, monkeypatch):
+    session = Session(id="phase1", cwd=str(tmp_path))
+    session.add_message("user", "hello")
+    provider = _ScriptedProvider([ChatResult(content="ok")])
+    events = _run_scripted(tmp_path, monkeypatch, provider, session)
+    phases = [event.content for event in events if event.type == "status"]
+    assert phases[0] == "starting"
+    assert "preparing runtime" in phases
+    assert "packing" in phases
+    assert any(phase == "reading" or str(phase).startswith("reading") for phase in phases)
+    assert phases.index("starting") < phases.index("preparing runtime") < phases.index("packing")
+
+
 def test_strata_progress_parse_and_fallback():
     parsed = parse_strata_progress(
         {"live": {"phase": "reading the prompt", "prompt_read": 12, "prompt_total": 40}}
@@ -77,6 +90,11 @@ def test_strata_progress_parse_and_fallback():
     assert live_wait_phase({"phase": "answering", "generated": 20}) == "writing"
     assert format_wait_status(phase="tool", tool="write_file") == "tool write_file"
     assert format_wait_status(phase="tool") == "writing"
+    assert format_wait_status(phase="starting") == "starting"
+    assert format_wait_status(phase="preparing") == "preparing runtime"
+    assert format_wait_status(phase="packing") == "packing"
+    assert format_wait_status(phase="thinking") == "thinking"
+    assert format_wait_status(phase="writing") == "writing"
 
 
 def test_token_rate_format_is_unchanged():
