@@ -179,12 +179,18 @@ class Composer(Vertical):
         border: none;
         background: transparent;
     }
+    Composer #composer-prompt {
+        width: 2;
+        height: 1;
+        color: $foreground;
+        background: transparent;
+    }
     Composer #composer-placeholder {
         color: $text-muted;
         text-style: italic;
         dock: top;
         height: 1;
-        margin: 0 1;
+        margin: 0;
         layer: above;
         background: transparent;
     }
@@ -275,9 +281,10 @@ class Composer(Vertical):
         self._slash_custom_hint = ""
 
     def compose(self) -> ComposeResult:
-        yield Static("/ for commands", id="composer-placeholder")
         with Horizontal(id="composer-body"):
+            yield Static("❯ ", id="composer-prompt")
             with Vertical(id="composer-edit"):
+                yield Static("/ for commands", id="composer-placeholder")
                 area = ComposerInput("", id="composer-input")
                 area.show_line_numbers = False
                 yield area
