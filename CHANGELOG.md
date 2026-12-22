@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.13 (2026-12-23)
+
+- Sessions keep a short task state: goal, later constraints, todos, files written, and facts from tool results. Compaction and `--resume` put that state back into the prompt. `clis memory` reads the live notes under `~/.clis/task_memory/`.
+
 ## 0.2.12 (2026-12-22)
 
 - After Enter, the status bar names the current wait: starting, loading the runtime, preparing runtime, packing, reading, thinking, writing, or the tool name. A spinner and elapsed seconds stay on that line while the wait continues.
