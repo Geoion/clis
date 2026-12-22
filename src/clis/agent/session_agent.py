@@ -128,6 +128,12 @@ class SessionAgent:
 
         if self._local_memory is None:
             self._local_memory = WorkingMemory()
+            snapshot = self.session.working_memory
+            self._local_memory.restore(
+                snapshot.model_dump() if hasattr(snapshot, "model_dump") else snapshot
+            )
+            if any(message.role in ("assistant", "tool") for message in self.session.messages):
+                self.session.task_state.inject_state = True
         loop = LocalToolLoop(
             self.config_manager,
             self.tools,
@@ -161,6 +167,12 @@ class SessionAgent:
             yield from self._fail(str(exc))
             return
         finally:
+            if self._local_memory is not None:
+                from clis.session.models import WorkingMemorySnapshot
+
+                self.session.working_memory = WorkingMemorySnapshot.model_validate(
+                    self._local_memory.snapshot()
+                )
             self.session_manager.save(self.session)
 
     def run_turn(self, user_query: str) -> Generator[AgentEvent, None, None]:
