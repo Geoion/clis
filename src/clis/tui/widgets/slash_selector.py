@@ -148,6 +148,10 @@ class SlashSelector(Vertical):
     def draft(self) -> str:
         return self._draft
 
+    def _prompt_draft(self, text: str) -> str:
+        """Show the same ❯ marker as the composer input line."""
+        return f"❯ {text}" if text else "❯ "
+
     @property
     def matches(self) -> list[SlashCompletion]:
         return self._matches
@@ -552,13 +556,13 @@ class SlashSelector(Vertical):
             header = f"{header}\n{self._menu.question}" if header else self._menu.question
         title.update(header)
         if self._custom:
-            draft.update(f"{self._custom_prefix}{self._custom_value}")
+            draft.update(self._prompt_draft(f"{self._custom_prefix}{self._custom_value}"))
             draft.display = True
         elif self.choice_kind:
-            draft.update(self._draft)
+            draft.update(self._prompt_draft(self._draft) if self._draft else "")
             draft.display = bool(self._draft)
         else:
-            draft.update(self._draft)
+            draft.update(self._prompt_draft(self._draft))
             draft.display = True
         if self._preview:
             body.update(self._preview_renderable())
