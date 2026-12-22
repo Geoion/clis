@@ -499,10 +499,10 @@ class ClisApp(App):
     def _load_slash_sessions(self) -> None:
         rows = []
         try:
-            for item in self.session_manager.list_sessions():
-                title = item.title or "untitled"
-                when = (item.updated_at or "")[:19].replace("T", " ")
-                rows.append((item.id, f"{title}  {when}".strip()))
+            for item in self.session_manager.store.list_index():
+                title = item.get("title") or "untitled"
+                when = str(item.get("updated_at") or "")[:19].replace("T", " ")
+                rows.append((str(item.get("id") or ""), f"{title}  {when}".strip()))
         except Exception:
             rows = []
         self._selector().update_live(
@@ -654,6 +654,15 @@ class ClisApp(App):
         """Exit the TUI (Ctrl+D, or Ctrl+C again on an empty draft)."""
         if self._turn_active:
             self.agent.cancel()
+        try:
+            from clis.agent.task_memory import complete_session, persist_session_memory
+
+            persist_session_memory(self.session)
+            if self.session.messages and not self._turn_active:
+                complete_session(self.session)
+            self.session_manager.save(self.session)
+        except Exception:
+            pass
         self.exit()
 
     def action_cancel_turn(self) -> None:
@@ -804,6 +813,9 @@ class ClisApp(App):
             report=report,
         )
         self.session.adopt_active_path()
+        if report.zero_call or report.full_compact:
+            self.session.task_state.compacted = True
+            self.session.task_state.inject_state = True
         self.session_manager.save(self.session)
         notes = report.notices()
         return "\n".join(notes) if notes else "History is already within the window."
@@ -979,7 +991,7 @@ class ClisApp(App):
             return
         key = cmd.handler_key
         if key in ("exit", "quit"):
-            self.exit()
+            self.action_quit_app()
             return
         if key == "compact":
             if self._turn_active:
@@ -1008,6 +1020,10 @@ class ClisApp(App):
                 selector.close()
             return
         if key == "new":
+            from clis.agent.task_memory import complete_session
+
+            complete_session(self.session)
+            self.session_manager.save(self.session)
             self.session = self.session_manager.create()
             self.agent = SessionAgent(
                 session=self.session,
