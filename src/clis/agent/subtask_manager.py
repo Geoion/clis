@@ -84,8 +84,12 @@ class SubtaskManager:
     - Aggregate subtask results
     """
     
-    def __init__(self, main_task_id: str, memory_dir: str = ".clis_memory"):
+    def __init__(self, main_task_id: str, memory_dir: Optional[str] = None):
         self.main_task_id = main_task_id
+        if memory_dir is None:
+            from clis.agent.task_memory import task_memory_dir
+
+            memory_dir = str(task_memory_dir())
         self.memory_dir = Path(memory_dir)
         self.subtasks_dir = self.memory_dir / "tasks" / "active" / f"subtasks_{main_task_id}"
         self.subtasks_file = self.subtasks_dir / "subtasks.json"
@@ -130,7 +134,7 @@ class SubtaskManager:
         self.subtasks[subtask_id] = subtask
         
         # Create subtask memory file
-        subtask_memory = EpisodicMemory(subtask_id)
+        subtask_memory = EpisodicMemory(subtask_id, str(self.memory_dir))
         subtask_memory.load_or_create(description)
         
         # Save
