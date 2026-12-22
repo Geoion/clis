@@ -176,6 +176,9 @@ class SessionAgent:
                 self.followups.get_nowait()
             except queue.Empty:
                 break
+        start = AgentEvent(type="status", content="starting", meta={"phase": "starting"})
+        self._emit(start)
+        yield start
         self.session.add_message("user", user_query)
         self.session_manager.save(self.session)
 
