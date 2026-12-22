@@ -21,6 +21,11 @@ def test_clis_app_constructs():
     assert app.agent is not None
 
 
+def _screen_line(app: ClisApp, index: int = 0) -> str:
+    strips = list(app.screen._compositor.render_strips())
+    return strips[index].text
+
+
 def test_status_bar_update():
     bar = StatusBar()
     bar.update_status(model="test-model", session_id="abc", cwd="/tmp", state="idle")
@@ -30,6 +35,24 @@ def test_status_bar_update():
     assert "session:" not in rendered
     assert "CLIS" not in rendered
     assert "test-model" in rendered
+
+
+def test_status_bar_paints_on_screen(tmp_path):
+    from clis.config import ConfigManager
+    from clis.session.models import Session
+
+    async def _t():
+        session = Session(id="paint1", cwd=str(tmp_path))
+        app = ClisApp(session=session, config_manager=ConfigManager(tmp_path))
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.pause()
+            status = app.query_one("#status", StatusBar)
+            assert status.size.height >= 1
+            top = _screen_line(app)
+            assert "idle" in top
+            assert status._model in top
+
+    asyncio.run(_t())
 
 
 def test_status_bar_keeps_turn_timing():
@@ -101,7 +124,40 @@ def test_enter_shows_starting_status(tmp_path):
             status = app.query_one("#status", StatusBar)
             assert status._state == "starting"
             assert "starting" in str(status.renderable)
+            assert "starting" in _screen_line(app)
+            prompt = str(app.query_one("#prompt-tags-row").renderable)
+            assert "starting" in prompt
+            cwd = app.session.cwd or ""
+            path_hint = cwd.rstrip("/").rsplit("/", 1)[-1] if cwd else ""
+            if path_hint:
+                assert prompt.find(path_hint) < prompt.find("starting")
             app._turn_active = False
+
+    asyncio.run(_t())
+
+
+def test_status_bar_keeps_wait_state_on_narrow_screen(tmp_path):
+    from clis.config import ConfigManager
+    from clis.session.models import Session
+
+    async def _t():
+        session = Session(id="narrow1", cwd="/Users/eskiyin/Projects/clis")
+        app = ClisApp(session=session, config_manager=ConfigManager(tmp_path))
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.pause()
+            status = app.query_one("#status", StatusBar)
+            status.update_status(
+                model="qwen4-35b-a3b-ultra",
+                cwd="/Users/eskiyin/Projects/clis",
+                state="reading ~1.5k · 1.5k / 256k",
+            )
+            await pilot.pause()
+            top = _screen_line(app)
+            assert "reading ~1.5k" in top
+            assert status.size.height >= 1
+            prompt = str(app.query_one("#prompt-tags-row").renderable)
+            assert "reading ~1.5k" in prompt
+            assert prompt.find("clis") < prompt.find("reading ~1.5k")
 
     asyncio.run(_t())
 
@@ -388,6 +444,135 @@ def test_composer_submitted_message_type():
     msg = Composer.Submitted("hello", "agent")
     assert msg.value == "hello"
     assert msg.mode == "agent"
+
+
+def test_extract_selection_copies_dragged_span():
+    from types import SimpleNamespace
+
+    from clis.tui.widgets.message_list import extract_selection
+
+    lines = [
+        "status bar",
+        "  hello world",
+        "  second line",
+        "composer",
+    ]
+    region = SimpleNamespace(x=0, y=1, width=20, height=2)
+    text = extract_selection(lines, (2, 1), (8, 2), region)
+    assert text == "hello world\n  second"
+
+
+def test_extract_selection_uses_cell_columns_for_wide_text():
+    from types import SimpleNamespace
+
+    from clis.tui.widgets.message_list import extract_selection
+
+    lines = ["  复制这段回答"]
+    region = SimpleNamespace(x=0, y=0, width=20, height=1)
+    # Two leading spaces, then each CJK glyph occupies two cells.
+    text = extract_selection(lines, (2, 0), (6, 0), region)
+    assert text == "复制"
+
+
+def test_copy_text_uses_pbcopy(monkeypatch):
+    from clis.tui import clipboard
+
+    seen = {}
+
+    def fake_run(argv, input=None, check=False):
+        seen["argv"] = argv
+        seen["input"] = input
+        return None
+
+    monkeypatch.setattr(clipboard.sys, "platform", "darwin")
+    monkeypatch.setattr(clipboard.subprocess, "run", fake_run)
+    assert clipboard.copy_text("copied body")
+    assert seen["argv"] == ["pbcopy"]
+    assert seen["input"] == b"copied body"
+
+
+def test_clis_icon_png_writes(tmp_path, monkeypatch):
+    from clis.tui import macos_icon
+
+    monkeypatch.setattr(macos_icon, "get_clis_dir", lambda: tmp_path)
+    path = macos_icon._icon_path()
+    macos_icon._write_png(path, macos_icon._render_icon(64))
+    data = path.read_bytes()
+    assert data.startswith(b"\x89PNG\r\n\x1a\n")
+    assert path.stat().st_size > 100
+
+
+def test_transcript_selection_copies_on_ctrl_c(tmp_path, monkeypatch):
+    from clis.config import ConfigManager
+    from clis.tui.widgets.message_list import MessageList
+
+    copied = {}
+
+    def fake_copy(text, app=None):
+        copied["text"] = text
+        return True
+
+    monkeypatch.setattr("clis.tui.clipboard.copy_text", fake_copy)
+
+    async def _t():
+        app = ClisApp(config_manager=ConfigManager(tmp_path))
+        async with app.run_test(size=(80, 24)) as pilot:
+            messages = app.query_one("#messages", MessageList)
+            messages.add_message("assistant", "copy this answer")
+            await pilot.pause()
+            strips = list(app.screen._compositor.render_strips())
+            target = None
+            for y, strip in enumerate(strips):
+                if "copy this answer" in strip.text:
+                    target = (strip.text.find("copy this answer"), y)
+                    break
+            assert target is not None
+            messages._sel_start = target
+            messages._sel_end = (target[0] + len("copy this answer"), target[1])
+            app.action_ctrl_c()
+            assert copied.get("text") == "copy this answer"
+
+    asyncio.run(_t())
+
+
+def test_transcript_drag_copies_selected_text(tmp_path, monkeypatch):
+    from clis.config import ConfigManager
+    from clis.tui.widgets.message_list import MessageList
+
+    copied = {}
+
+    def fake_copy(text, app=None):
+        copied["text"] = text
+        return True
+
+    monkeypatch.setattr("clis.tui.clipboard.copy_text", fake_copy)
+
+    async def _t():
+        app = ClisApp(config_manager=ConfigManager(tmp_path))
+        async with app.run_test(size=(80, 24)) as pilot:
+            messages = app.query_one("#messages", MessageList)
+            messages.add_message("assistant", "copy this answer from the transcript")
+            await pilot.pause()
+            strips = list(app.screen._compositor.render_strips())
+            target = None
+            for y, strip in enumerate(strips):
+                if "copy this answer" in strip.text:
+                    target = (strip.text.find("copy this answer"), y)
+                    break
+            assert target is not None
+            x, y = target
+            ox = x - messages.region.x
+            oy = y - messages.region.y
+            width = len("copy this answer")
+            await pilot.mouse_down(messages, offset=(ox, oy))
+            await pilot.hover(messages, offset=(ox + width, oy))
+            await pilot.mouse_up(messages, offset=(ox + width, oy))
+            await pilot.pause()
+            assert messages.selected_text() == "copy this answer"
+            app.action_copy_selection()
+            assert copied.get("text") == "copy this answer"
+
+    asyncio.run(_t())
 
 
 def test_collect_context_tags(tmp_path):
