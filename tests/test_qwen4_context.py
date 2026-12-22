@@ -859,6 +859,9 @@ def test_task_memory_matches_native_tool_stop(tmp_path: Path):
     assert '"type": "done"' not in text
     assert "do not call a tool" in text
     assert "╭" not in text
+    assert "Session state:" in text
+    assert "Goal: fix the parser" in text
+    assert "Steps will be automatically identified" not in text
 
 
 def test_estimate_messages_falls_back_to_characters():
