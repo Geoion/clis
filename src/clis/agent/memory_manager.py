@@ -32,7 +32,12 @@ class MemoryManager:
     Create → active/ → completed/ → archived/
     """
     
-    def __init__(self, memory_dir: str = ".clis_memory"):
+    def __init__(self, memory_dir: Optional[str] = None):
+        if memory_dir is None:
+            from clis.agent.task_memory import import_legacy_memory, task_memory_dir
+
+            import_legacy_memory()
+            memory_dir = str(task_memory_dir())
         self.memory_dir = Path(memory_dir)
         self.tasks_dir = self.memory_dir / "tasks"
         self.active_dir = self.tasks_dir / "active"
@@ -197,14 +202,15 @@ class MemoryManager:
         """
         if days is None:
             days = self.metadata["config"]["retention_days"]
-        
+
+        self._scan_live_notes()
         cutoff_date = datetime.now() - timedelta(days=days)
         
         for task_id, task_info in list(self.metadata["tasks"].items()):
             if task_info["status"] != TaskStatus.COMPLETED.value:
                 continue
             
-            completed_at_str = task_info.get("completed_at")
+            completed_at_str = task_info.get("completed_at") or task_info.get("created_at")
             if not completed_at_str:
                 continue
             
@@ -259,29 +265,8 @@ class MemoryManager:
             self._cleanup_failed_tasks()
     
     def _cleanup_failed_tasks(self):
-        """Clean up failed tasks (retain for 1 day)"""
-        cutoff = datetime.now() - timedelta(days=1)
-        
-        for task_id, task_info in list(self.metadata["tasks"].items()):
-            if task_info["status"] == TaskStatus.FAILED.value:
-                completed_at_str = task_info.get("completed_at")
-                if not completed_at_str:
-                    continue
-                
-                try:
-                    completed_at = datetime.fromisoformat(completed_at_str)
-                    if completed_at < cutoff:
-                        # Delete file
-                        task_file = self.memory_dir / task_info["file_path"]
-                        if task_file.exists():
-                            task_file.unlink()
-                        
-                        # Delete metadata
-                        del self.metadata["tasks"][task_id]
-                except (ValueError, Exception):
-                    continue
-        
-        self._save_metadata()
+        """Keep failed session notes so --resume can still read them."""
+        return
     
     def list_tasks(
         self, 
@@ -298,6 +283,7 @@ class MemoryManager:
         Returns:
             Task list (sorted by creation time descending)
         """
+        self._scan_live_notes()
         tasks = []
         for task_id, task_info in self.metadata["tasks"].items():
             if status is None or task_info["status"] == status.value:
@@ -312,11 +298,22 @@ class MemoryManager:
     
     def get_task_file(self, task_id: str) -> Optional[Path]:
         """Get task file path"""
-        if task_id not in self.metadata["tasks"]:
-            return None
-        
-        rel_path = self.metadata["tasks"][task_id]["file_path"]
-        return self.memory_dir / rel_path
+        self._scan_live_notes()
+        if task_id in self.metadata["tasks"]:
+            rel_path = self.metadata["tasks"][task_id].get("file_path")
+            if rel_path:
+                path = self.memory_dir / rel_path
+                if path.exists():
+                    return path
+        for folder in (self.active_dir, self.completed_dir):
+            path = folder / f"task_{task_id}.md"
+            if path.is_file():
+                return path
+        if self.archived_dir.is_dir():
+            matches = list(self.archived_dir.glob(f"*/task_{task_id}.md"))
+            if matches:
+                return matches[0]
+        return None
     
     def search_tasks(self, query: str) -> List[Dict]:
         """
@@ -328,15 +325,63 @@ class MemoryManager:
         Returns:
             List of matching tasks
         """
+        self._scan_live_notes()
+        needle = query.lower()
         results = []
         for task_id, task_info in self.metadata["tasks"].items():
             description = task_info.get("description", "")
-            if query.lower() in description.lower():
+            hay = description.lower()
+            path = self.get_task_file(task_id)
+            if path is not None and path.is_file():
+                try:
+                    hay += "\n" + path.read_text(encoding="utf-8").lower()
+                except OSError:
+                    pass
+            if needle in hay:
                 results.append({
                     "id": task_id,
                     **task_info
                 })
         return results
+
+    def _scan_live_notes(self) -> None:
+        """Refresh metadata from live markdown notes that the loop wrote."""
+        changed = False
+        folders = [
+            (TaskStatus.ACTIVE, self.active_dir),
+            (TaskStatus.COMPLETED, self.completed_dir),
+        ]
+        if self.archived_dir.is_dir():
+            for month_dir in self.archived_dir.iterdir():
+                if month_dir.is_dir():
+                    folders.append((TaskStatus.ARCHIVED, month_dir))
+        for status, folder in folders:
+            if not folder.is_dir():
+                continue
+            for path in folder.glob("task_*.md"):
+                task_id = path.stem[len("task_") :]
+                try:
+                    text = path.read_text(encoding="utf-8")
+                except OSError:
+                    continue
+                description = text.splitlines()[0].replace("# Task:", "").strip()[:100]
+                stamp = datetime.fromtimestamp(path.stat().st_mtime).isoformat()
+                current = self.metadata["tasks"].get(task_id) or {}
+                updated = {
+                    "status": status.value,
+                    "description": description or current.get("description") or task_id,
+                    "created_at": current.get("created_at") or stamp,
+                    "file_path": str(path.relative_to(self.memory_dir)),
+                }
+                if status == TaskStatus.COMPLETED and not current.get("completed_at"):
+                    updated["completed_at"] = stamp
+                elif current.get("completed_at"):
+                    updated["completed_at"] = current["completed_at"]
+                if current != {**current, **updated}:
+                    self.metadata["tasks"][task_id] = {**current, **updated}
+                    changed = True
+        if changed:
+            self._save_metadata()
     
     def get_stats(self) -> Dict:
         """
