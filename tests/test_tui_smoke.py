@@ -39,6 +39,73 @@ def test_status_bar_keeps_turn_timing():
     assert "tools 0.20s" in str(bar.renderable)
 
 
+def test_status_bar_spins_while_waiting():
+    bar = StatusBar()
+    bar.update_status(model="test-model", cwd="/tmp", state="reading ~12k · 3s")
+    rendered = str(bar.renderable)
+    assert "reading ~12k · 3s" in rendered
+    assert any(frame in rendered for frame in ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"))
+    bar.update_status(state="idle")
+    idle = str(bar.renderable)
+    assert "idle" in idle
+    assert "⠋" not in idle
+
+
+def test_status_bar_shows_wait_elapsed():
+    import time
+
+    bar = StatusBar()
+    bar.update_status(model="test-model", cwd="/tmp", state="preparing runtime")
+    bar._phase_started = time.monotonic() - 4
+    bar._paint()
+    rendered = str(bar.renderable)
+    assert "preparing runtime · 4s" in rendered
+    bar.update_status(state="reading ~12k · 3s")
+    kept = str(bar.renderable)
+    assert "reading ~12k · 3s" in kept
+    assert "reading ~12k · 3s ·" not in kept
+
+
+def test_enter_keeps_runtime_load_status(tmp_path):
+    from clis.agent.session_agent import AgentEvent
+    from clis.config import ConfigManager
+
+    async def _t():
+        app = ClisApp(config_manager=ConfigManager(tmp_path))
+        app.run_agent_turn = lambda text: None
+        async with app.run_test() as pilot:
+            status = app.query_one("#status", StatusBar)
+            app._runtime_loading = True
+            status.update_status(state="loading ollama · loading model · 4s")
+            app._start_turn("hello")
+            await pilot.pause()
+            assert status._state.startswith("loading ollama")
+            app._apply_event(
+                AgentEvent(type="status", content="starting", meta={"phase": "starting"})
+            )
+            assert status._state.startswith("loading ollama")
+            app._turn_active = False
+
+    asyncio.run(_t())
+
+
+def test_enter_shows_starting_status(tmp_path):
+    from clis.config import ConfigManager
+
+    async def _t():
+        app = ClisApp(config_manager=ConfigManager(tmp_path))
+        app.run_agent_turn = lambda text: None
+        async with app.run_test() as pilot:
+            app._start_turn("hello")
+            await pilot.pause()
+            status = app.query_one("#status", StatusBar)
+            assert status._state == "starting"
+            assert "starting" in str(status.renderable)
+            app._turn_active = False
+
+    asyncio.run(_t())
+
+
 def test_format_turn_timing():
     from clis.utils.timing import format_turn
 
