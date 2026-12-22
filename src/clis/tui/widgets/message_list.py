@@ -82,12 +82,13 @@ class MessageList(VerticalScroll):
         width: 100%;
         margin: 0 0 1 0;
     }
-    /* User prompt: plain markdown, no filled block. */
+    /* Sent user message: ❯ on a filled bar, distinct from assistant prose. */
     MessageList TranscriptRow.msg-user {
-        background: transparent;
+        background: ansi_bright_black;
         color: $foreground;
         padding: 0 1;
         margin: 0 0 1 0;
+        width: 100%;
     }
     /* Assistant prose stays on the terminal foreground. */
     MessageList TranscriptRow.msg-assistant {
@@ -284,3 +285,8 @@ class MessageList(VerticalScroll):
     def show_welcome(self) -> None:
         """Re-mount the welcome block."""
         self.mount(WelcomeSplash())
+
+    def refresh_user_backgrounds(self) -> None:
+        """Repaint sent user messages after a theme change."""
+        for row in self.query(TranscriptRow):
+            row.apply_user_background()
