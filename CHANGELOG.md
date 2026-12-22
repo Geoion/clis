@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.12 (2026-12-22)
+
+- After Enter, the status bar names the current wait: starting, loading the runtime, preparing runtime, packing, reading, thinking, writing, or the tool name. A spinner and elapsed seconds stay on that line while the wait continues.
+
 ## 0.2.11 (2026-12-22)
 
 - The composer line starts with ❯, and an empty composer reads ❯ / for commands. The slash selector draft uses the same marker.
