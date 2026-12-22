@@ -63,8 +63,12 @@ class SharedMemory:
     - Avoid duplicate work
     """
     
-    def __init__(self, session_id: str, memory_dir: str = ".clis_memory"):
+    def __init__(self, session_id: str, memory_dir: Optional[str] = None):
         self.session_id = session_id
+        if memory_dir is None:
+            from clis.agent.task_memory import task_memory_dir
+
+            memory_dir = str(task_memory_dir())
         self.memory_dir = Path(memory_dir)
         self.shared_dir = self.memory_dir / "shared"
         self.session_file = self.shared_dir / f"session_{session_id}.json"
