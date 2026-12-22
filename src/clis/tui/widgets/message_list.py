@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
+from rich.cells import cell_len, get_character_cell_size
 from textual.app import ComposeResult
 from textual.containers import VerticalScroll
+from textual.events import MouseDown, MouseMove, MouseUp
 from textual.widgets import Static
 
 from clis import __version__ as CLIS_VERSION
@@ -63,6 +65,9 @@ class MessageList(VerticalScroll):
         super().__init__(*children, **kwargs)
         self._stream_role = ""
         self._stream_row: Optional[TranscriptRow] = None
+        self._sel_start: Optional[Tuple[int, int]] = None
+        self._sel_end: Optional[Tuple[int, int]] = None
+        self._selecting = False
 
     DEFAULT_CSS = """
     MessageList {
@@ -119,6 +124,10 @@ class MessageList(VerticalScroll):
         color: $error;
         background: transparent;
         padding: 0 1;
+    }
+    MessageList .copy-select {
+        background: ansi_blue;
+        color: ansi_white;
     }
     """
 
@@ -290,3 +299,127 @@ class MessageList(VerticalScroll):
         """Repaint sent user messages after a theme change."""
         for row in self.query(TranscriptRow):
             row.apply_user_background()
+
+    def on_mouse_down(self, event: MouseDown) -> None:
+        """Start a drag selection in the transcript."""
+        if event.button != 1:
+            return
+        self._selecting = True
+        self._sel_start = (event.screen_x, event.screen_y)
+        self._sel_end = self._sel_start
+        self.capture_mouse()
+        self._paint_selection()
+
+    def on_mouse_move(self, event: MouseMove) -> None:
+        if not self._selecting:
+            return
+        self._sel_end = (event.screen_x, event.screen_y)
+        self._paint_selection()
+
+    def on_mouse_up(self, event: MouseUp) -> None:
+        if not self._selecting:
+            return
+        self._sel_end = (event.screen_x, event.screen_y)
+        self._selecting = False
+        self.release_mouse()
+        if self._sel_start == self._sel_end:
+            self.clear_selection()
+            return
+        self._paint_selection()
+
+    def clear_selection(self) -> None:
+        self._sel_start = None
+        self._sel_end = None
+        self._selecting = False
+        self._paint_selection()
+
+    def selected_text(self) -> str:
+        """Plain text currently highlighted in the transcript."""
+        if self._sel_start is None or self._sel_end is None:
+            return ""
+        if self._sel_start == self._sel_end:
+            return ""
+        lines = self._screen_lines()
+        return extract_selection(lines, self._sel_start, self._sel_end, self.region)
+
+    def _screen_lines(self) -> List[str]:
+        try:
+            strips = list(self.screen._compositor.render_strips())
+        except Exception:
+            return []
+        return [strip.text for strip in strips]
+
+    def _paint_selection(self) -> None:
+        start, end = self._normalized_selection()
+        for child in self.children:
+            region = child.region
+            selected = False
+            if start is not None and end is not None:
+                top = min(start[1], end[1])
+                bottom = max(start[1], end[1])
+                selected = region.y <= bottom and (region.y + region.height - 1) >= top
+            child.set_class(selected, "copy-select")
+
+    def _normalized_selection(
+        self,
+    ) -> Tuple[Optional[Tuple[int, int]], Optional[Tuple[int, int]]]:
+        if self._sel_start is None or self._sel_end is None or self._sel_start == self._sel_end:
+            return None, None
+        start, end = self._sel_start, self._sel_end
+        if (start[1], start[0]) > (end[1], end[0]):
+            start, end = end, start
+        return start, end
+
+
+def extract_selection(
+    lines: List[str],
+    start: Tuple[int, int],
+    end: Tuple[int, int],
+    region: Any,
+) -> str:
+    """Copy the dragged span from painted screen lines, clipped to ``region``."""
+    x1, y1 = start
+    x2, y2 = end
+    if (y1, x1) > (y2, x2):
+        x1, y1, x2, y2 = x2, y2, x1, y1
+    top = max(region.y, 0)
+    bottom = min(region.y + region.height - 1, len(lines) - 1)
+    left = max(region.x, 0)
+    right = region.x + region.width
+    y1 = min(max(y1, top), bottom) if lines else y1
+    y2 = min(max(y2, top), bottom) if lines else y2
+    if not lines or y1 > y2:
+        return ""
+
+    def clip(line: str, begin: int, finish: Optional[int] = None) -> str:
+        begin = max(begin, left)
+        stop = right if finish is None else min(finish, right)
+        if begin >= cell_len(line) or stop <= begin:
+            return ""
+        return slice_cells(line, begin, stop).rstrip()
+
+    if y1 == y2:
+        return clip(lines[y1], x1, x2)
+    parts = [clip(lines[y1], x1)]
+    for y in range(y1 + 1, y2):
+        if 0 <= y < len(lines):
+            parts.append(clip(lines[y], left))
+    if 0 <= y2 < len(lines):
+        parts.append(clip(lines[y2], left, x2))
+    return "\n".join(parts).strip("\n")
+
+
+def slice_cells(text: str, start: int, end: Optional[int] = None) -> str:
+    """Slice ``text`` by terminal cell columns. ``end`` is exclusive."""
+    start = max(0, start)
+    chars: List[str] = []
+    cell = 0
+    for char in text:
+        width = max(0, get_character_cell_size(char))
+        next_cell = cell + width
+        if next_cell > start and (end is None or cell < end):
+            chars.append(char)
+        cell = next_cell
+        if end is not None and cell >= end:
+            break
+    return "".join(chars)
