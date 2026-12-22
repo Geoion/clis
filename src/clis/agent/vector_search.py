@@ -40,7 +40,11 @@ class VectorSearch:
     If dependencies are not installed, falls back to keyword-based search
     """
     
-    def __init__(self, memory_dir: str = ".clis_memory"):
+    def __init__(self, memory_dir: Optional[str] = None):
+        if memory_dir is None:
+            from clis.agent.task_memory import task_memory_dir
+
+            memory_dir = str(task_memory_dir())
         self.memory_dir = Path(memory_dir)
         self.index_file = self.memory_dir / "vector_index.json"
         
