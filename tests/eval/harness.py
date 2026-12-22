@@ -45,6 +45,7 @@ class RunRecord:
     exit_code: int = 0
     tool_calls: List[Dict[str, Any]] = field(default_factory=list)
     tool_results: List[Dict[str, Any]] = field(default_factory=list)
+    memory_marks: List[Dict[str, Any]] = field(default_factory=list)
 
 
 class ScriptedProvider:
@@ -163,7 +164,10 @@ def run_scripted(
     monkeypatch.setattr("clis.config.runtime_tokenizer.bind_runtime", lambda config: None)
     monkeypatch.setattr("clis.agent.runtime_ctl.probe_running_window", lambda config: None)
     monkeypatch.setattr("clis.agent.local_loop.build_local_provider", lambda config: provider)
-    monkeypatch.setattr("clis.agent.local_loop._task_text", lambda session, query: scenario["query"])
+    monkeypatch.setattr(
+        "clis.agent.local_loop._task_text", lambda session, query: scenario["query"]
+    )
+    monkeypatch.setattr("clis.agent.task_memory.get_clis_dir", lambda: workspace)
 
     session = Session(id=_session_id(str(scenario["id"])), cwd=str(workspace))
     session.add_message("user", scenario["query"])
@@ -180,11 +184,15 @@ def run_scripted(
 
     store = SessionStore(base_dir=sessions_dir)
     store.save(session)
+    loaded = store.load(session.id)
     record = RunRecord(
         scenario_id=str(scenario["id"]),
         workspace=workspace,
         events=events,
-        session=store.load(session.id),
+        session=loaded,
+        memory_marks=list(
+            (loaded.task_state.marks if loaded is not None else session.task_state.marks) or []
+        ),
     )
     _collect_tools(record)
     done = [event for event in events if event.type == "done"]
@@ -225,6 +233,7 @@ def run_live(
         session=_latest_session_for(workspace),
     )
     if record.session is not None:
+        record.memory_marks = list(record.session.task_state.marks or [])
         for message in record.session.messages:
             if message.role != "assistant":
                 continue
