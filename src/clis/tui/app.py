@@ -328,7 +328,9 @@ class ClisApp(App):
         nxt = order[(idx + 1) % len(order)]
         try:
             self.theme = nxt
-            self.query_one("#messages", MessageList).add_message("system", f"Theme: {nxt}")
+            messages = self.query_one("#messages", MessageList)
+            messages.refresh_user_backgrounds()
+            messages.add_message("system", f"Theme: {nxt}")
         except Exception:
             self.ansi_color = not self.ansi_color
             self.query_one("#messages", MessageList).add_message(
