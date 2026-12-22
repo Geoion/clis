@@ -4,7 +4,7 @@ Local coding agent for Ollama, Strata, Unsloth, and llama.cpp.
 
 [![Python Version](https://img.shields.io/badge/python-3.8%2B-blue)](https://www.python.org/downloads/)
 [![License](https://img.shields.io/badge/license-Apache%202.0-green)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.2.11-orange)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.2.12-orange)](CHANGELOG.md)
 
 CLIS runs against a local LLM on this machine: Ollama, Strata, Unsloth, or llama.cpp.
 
@@ -64,7 +64,7 @@ clis -p "find TODOs in Python files"
 
 ### TUI
 
-The composer stays on the agent. On open, CLIS is drawn one letter at a time, then the version. Runtime load starts as soon as the config is read, so it overlaps TUI startup. If the local runtime is still loading, the status bar shows that progress. Type `/` to replace the composer with the command selector. Command results stay in the selector. The transcript only shows the conversation. The composer line starts with ❯, and an empty composer reads ❯ / for commands. A sent user message keeps a ❯ marker on a filled bar, so it stays separate from the assistant reply. Returning from another window or tab keeps keys on the composer, or on the selector when it is open. The background is transparent and defaults to `textual-ansi`, so it follows the terminal appearance.
+The composer stays on the agent. On open, CLIS is drawn one letter at a time, then the version. Runtime load starts as soon as the config is read, so it overlaps TUI startup. If the local runtime is still loading, the status bar shows that progress. After Enter, the status bar names the current wait: starting, loading the runtime, preparing runtime, packing, reading, thinking, writing, or the tool name. A spinner and elapsed seconds stay on that line while the wait continues. Type `/` to replace the composer with the command selector. Command results stay in the selector. The transcript only shows the conversation. The composer line starts with ❯, and an empty composer reads ❯ / for commands. A sent user message keeps a ❯ marker on a filled bar, so it stays separate from the assistant reply. Returning from another window or tab keeps keys on the composer, or on the selector when it is open. The background is transparent and defaults to `textual-ansi`, so it follows the terminal appearance.
 
 | Action | How |
 |--------|-----|
