@@ -63,7 +63,7 @@ from clis.session.models import Session
 from clis.skills import note_for_query
 from clis.tools.base import Tool, ToolExecutor
 from clis.tools.workspace import bind_workspace, clear_workspace
-from clis.utils.platform import get_clis_dir, get_platform, get_shell
+from clis.utils.platform import get_platform, get_shell
 from clis.utils.timing import enabled as timing_enabled
 from clis.utils.timing import format_turn
 
@@ -86,7 +86,9 @@ _SETTLE_STEER = (
     "Call a tool only to verify one command."
 )
 _INSTRUCTION_CHARS = 4000
+_PROJECT_MEMORY_CHARS = 1200
 _INSTRUCTION_FILES = ("AGENTS.md", "CLAUDE.md", ".cursorrules")
+_PROJECT_MEMORY_FILE = ".clis/MEMORY.md"
 _MENTION = re.compile(r"(?:^|\s)@([^\s]+)")
 
 _CORE = (
@@ -363,10 +365,36 @@ def _memory_note(memory: WorkingMemory) -> str:
     return _brief_memory(memory)
 
 
+def _first_step_of_turn(messages: List[ChatMessage], user_query: str = "") -> bool:
+    """True when the matching user message has not yet received a model step.
+
+    A later steer is also a user message. Notes still must not rewrite the
+    original user text after tools have already run.
+    """
+    needle = (user_query or "").strip()
+    index = None
+    for position, message in enumerate(messages):
+        if message.role != "user":
+            continue
+        if needle and needle not in message.content:
+            continue
+        index = position
+    if index is None:
+        for message in reversed(messages):
+            if message.role == "user":
+                return True
+            if message.role in ("assistant", "tool"):
+                return False
+        return True
+    return not any(item.role in ("assistant", "tool") for item in messages[index + 1 :])
+
+
 def _with_notes(
     messages: List[ChatMessage],
     user_query: str,
     memory: WorkingMemory,
+    session: Optional[Session] = None,
+    extra_notes: Optional[List[str]] = None,
 ) -> List[ChatMessage]:
     """Attach skill and memory notes without moving an already cached prefix.
 
@@ -376,9 +404,30 @@ def _with_notes(
     Tool results already carry what the note would repeat.
     """
     noted = _attach_skill_note(messages, user_query, note_for_query(user_query))
-    if any(message.role in ("assistant", "tool") for message in noted):
+    if not _first_step_of_turn(noted, user_query):
         return noted
-    return _attach_skill_note(noted, user_query, _memory_note(memory))
+    noted = _attach_skill_note(noted, user_query, _memory_note(memory))
+    for note in extra_notes or []:
+        noted = _attach_skill_note(noted, user_query, note)
+    if session is not None and session.task_state.inject_state:
+        from clis.agent.task_memory import mark, render_task_state
+
+        state_text = render_task_state(session)
+        noted = _attach_skill_note(noted, user_query, state_text)
+        columns = [
+            name
+            for name, present in (
+                ("goal", bool(session.task_state.goal)),
+                ("constraints", bool(session.task_state.constraints)),
+                ("todos", bool(session.todos)),
+                ("files_written", bool(session.task_state.files_written)),
+                ("facts", bool(session.task_state.facts)),
+            )
+            if present
+        ]
+        mark(session, "state_injected", columns=columns, chars=len(state_text))
+        session.task_state.inject_state = False
+    return noted
 
 
 def load_project_instructions(cwd: str) -> str:
@@ -403,6 +452,17 @@ def load_project_instructions(cwd: str) -> str:
             text = text[:room].rstrip()
         chunks.append(f"{name}:\n{text}")
         used += len(text)
+    memory_path = root / _PROJECT_MEMORY_FILE
+    if memory_path.is_file() and used < _INSTRUCTION_CHARS:
+        try:
+            text = memory_path.read_text(encoding="utf-8").strip()
+        except OSError:
+            text = ""
+        if text:
+            room = min(_PROJECT_MEMORY_CHARS, _INSTRUCTION_CHARS - used)
+            if len(text) > room:
+                text = text[:room].rstrip()
+            chunks.append(f"{_PROJECT_MEMORY_FILE}:\n{text}")
     return "\n\n".join(chunks)
 
 
@@ -456,11 +516,16 @@ def _cutoff_steer(result: ChatResult) -> Optional[tuple]:
 
 
 def _task_text(session: Session, query: str) -> str:
-    from clis.agent.episodic_memory import EpisodicMemory
+    from clis.agent.task_memory import persist_session_memory, render_task_state
 
-    memory = EpisodicMemory(session.id, memory_dir=str(get_clis_dir() / "task_memory"))
-    memory.load_or_create(query)
-    return memory.inject_to_prompt(include_log=False)
+    persist_session_memory(session)
+    text = render_task_state(session)
+    if not text:
+        return ""
+    return (
+        f"{text}\n\n"
+        "When the task is finished, reply with a short summary and do not call a tool."
+    )
 
 
 def _note_tool(memory: WorkingMemory, name: str, arguments: dict) -> None:
@@ -582,9 +647,16 @@ class LocalToolLoop:
             cancelled=cancelled,
         )
         plan_mode = session.permission_mode == "plan"
+        from clis.agent.task_memory import note_user_turn, observe_state
+
+        note_user_turn(session, user_query)
+        if session.task_state.compacted:
+            session.task_state.inject_state = True
+            session.task_state.compacted = False
         instructions = load_project_instructions(session.cwd or "")
         system_text = _system_prompt(instructions, plan_mode=plan_mode)
-        task_text = _task_text(session, user_query)
+        _task_text(session, user_query)
+        observe_state(session, when="turn_start", window=actual, packed=0)
         schemas = [tool_schema(tool) for tool in select_tools(self.tools, user_query)]
         calls = TurnCallCache()
         guard = TurnSteer()
@@ -596,8 +668,9 @@ class LocalToolLoop:
             todo_tool.items = list(session.todos or [])
 
             def _save_todos(items: List[dict]) -> None:
-                session.todos = list(items)
-                _update_task_steps(session, items)
+                from clis.agent.task_memory import note_todos
+
+                note_todos(session, items)
 
             todo_tool.on_change = _save_todos
 
@@ -640,12 +713,13 @@ class LocalToolLoop:
         def pack():
             started = time.perf_counter()
             report = PackReport()
+            current_task = _task_text(session, user_query)
             try:
                 try:
                     packed = prepare_conversation(
                         session.messages,
                         actual,
-                        task_text,
+                        current_task,
                         store,
                         summarize=summarize,
                         report=report,
@@ -656,7 +730,7 @@ class LocalToolLoop:
                     packed = prepare_conversation(
                         session.messages,
                         actual,
-                        task_text,
+                        current_task,
                         store,
                         summarize=None,
                         report=report,
@@ -665,7 +739,31 @@ class LocalToolLoop:
                 messages = [ChatMessage(role="system", content=system_text)] + [
                     message for message in packed if message.role != "system"
                 ]
-                noted = _with_notes(messages, user_query, self.memory)
+                extra_notes = []
+                if report.zero_call or report.full_compact:
+                    session.task_state.compacted = True
+                    session.task_state.inject_state = True
+                    from clis.agent.task_memory import mark, observe_state
+
+                    mark(
+                        session,
+                        "full_compact" if report.full_compact else "zero_call_compact",
+                        user_text_kept=True,
+                        state_present=True,
+                    )
+                    observe_state(
+                        session,
+                        when="compact",
+                        window=actual,
+                        packed=estimate_messages(messages),
+                    )
+                related = ""
+                from clis.agent.task_memory import related_session_note
+
+                related = related_session_note(session, user_query)
+                if related:
+                    extra_notes.append(related)
+                noted = _with_notes(messages, user_query, self.memory, session, extra_notes)
                 mentions = extract_mentions(user_query)
                 if mentions:
                     note = "Mentioned files:\n" + "\n".join(mentions)
@@ -704,6 +802,14 @@ class LocalToolLoop:
         try:
             yield status_event("packing")
             conversation, report = pack()
+            from clis.agent.task_memory import observe_state
+
+            observe_state(
+                session,
+                when="packed",
+                window=actual,
+                packed=occupancy["packed"],
+            )
             yield from emit_notices(report)
             yield status_event("reading")
             limit = compact_threshold(actual)
@@ -817,9 +923,21 @@ class LocalToolLoop:
                         for text in follow:
                             conversation.append(ChatMessage(role="user", content=text))
                             session.add_message("user", text)
+                            from clis.agent.task_memory import note_user_turn
+
+                            note_user_turn(session, text)
                             yield AgentEvent(type="text", content=text, meta={"role": "user"})
                         continue
                     final = result.content or result.reasoning or "Task finished."
+                    from clis.agent.task_memory import complete_session, note_model_claim
+
+                    note_model_claim(session, final)
+                    if session.todos and all(
+                        item.get("status") == "done" for item in session.todos
+                    ):
+                        complete_session(session)
+                    if timing_enabled() and session.task_state.marks:
+                        logger.info("memory marks %s", session.task_state.marks)
                     yield _done(final)
                     return
 
@@ -935,6 +1053,15 @@ class LocalToolLoop:
                         meta["original_chars"] = len(output)
                         meta["capped"] = True
                     session.add_message("tool", stored, meta=meta)
+                    from clis.agent.task_memory import note_tool
+
+                    note_tool(
+                        session,
+                        call.name,
+                        arguments,
+                        success=success,
+                        output=stored,
+                    )
                     yield AgentEvent(
                         type="tool_result",
                         content=stored[:4000],
@@ -948,6 +1075,9 @@ class LocalToolLoop:
                 for text in follow:
                     conversation.append(ChatMessage(role="user", content=text))
                     session.add_message("user", text)
+                    from clis.agent.task_memory import note_user_turn
+
+                    note_user_turn(session, text)
                     yield AgentEvent(type="text", content=text, meta={"role": "user"})
 
                 if estimate_messages(conversation) > limit:
@@ -1330,16 +1460,6 @@ def _preview_change(executor: ToolExecutor, name: str, arguments: dict) -> str:
 
 
 def _update_task_steps(session: Session, items: List[dict]) -> None:
-    from clis.agent.episodic_memory import EpisodicMemory
+    from clis.agent.task_memory import note_todos
 
-    memory = EpisodicMemory(session.id, memory_dir=str(get_clis_dir() / "task_memory"))
-    if not memory.task_file.exists():
-        return
-    for item in items:
-        status = item.get("status") or "pending"
-        mapped = (
-            "done"
-            if status == "done"
-            else ("in_progress" if status == "in_progress" else "pending")
-        )
-        memory.update_step(str(item.get("content") or ""), mapped)
+    note_todos(session, items)
