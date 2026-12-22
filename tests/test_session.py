@@ -31,6 +31,12 @@ def test_session_store_roundtrip(tmp_path: Path):
     assert loaded.title == "hello"
     assert loaded.leaf_id == loaded.messages[-1].id
     assert [message.content for message in loaded.entries] == ["hello", "hi there"]
+    assert loaded.task_state.goal == ""
+    rows = store.list_index()
+    assert rows[0]["id"] == "abc123def456"
+    assert rows[0]["cwd"] == "/tmp/project"
+    assert (tmp_path / "index.json").is_file()
+    assert store.list_sessions()[0].id == "abc123def456"
 
 
 def test_flat_session_migrates_to_a_chain(tmp_path: Path):
@@ -148,7 +154,9 @@ def test_turn_saves_session_when_caller_stops_at_done(tmp_path: Path, monkeypatc
     turn.close()
     loaded = manager.load(session.id)
     assert loaded is not None
-    assert any(message.role == "assistant" and message.content == "finished" for message in loaded.messages)
+    assert any(
+        message.role == "assistant" and message.content == "finished" for message in loaded.messages
+    )
 
 
 def test_run_migration_stub():
@@ -158,4 +166,9 @@ def test_run_migration_stub():
     runner = CliRunner()
     result = runner.invoke(run, ["show files"])
     assert result.exit_code == 2
-    assert "removed" in result.output.lower() or "removed" in (result.stderr or "").lower() or "clis -p" in result.output or "clis -p" in (result.stderr or "")
+    assert (
+        "removed" in result.output.lower()
+        or "removed" in (result.stderr or "").lower()
+        or "clis -p" in result.output
+        or "clis -p" in (result.stderr or "")
+    )
