@@ -7,8 +7,6 @@ import subprocess
 import time
 from pathlib import Path
 
-import pytest
-
 from clis.agent.providers.factory import build_local_provider
 from clis.agent.providers.local_openai import LocalOpenAIProvider
 from clis.agent.runtime_ctl import handle_runtime_command, llamacpp_argv
@@ -48,6 +46,8 @@ def test_llamacpp_writes_config_and_launch_argv(tmp_path: Path):
     assert "--jinja" in argv
     assert argv[argv.index("-ngl") + 1] == "99"
     assert "--reasoning" in argv
+    assert "--load-mode" not in argv
+    assert "--cache-type-k" not in argv
 
     local = tmp_path / "model.gguf"
     local.write_text("gguf", encoding="utf-8")
@@ -127,7 +127,9 @@ def test_status_and_models_when_commands_are_missing(monkeypatch):
     monkeypatch.setattr("clis.agent.runtime_manager.shutil.which", lambda name: None)
     monkeypatch.setattr(
         "clis.agent.runtime_ctl.requests.get",
-        lambda *args, **kwargs: (_ for _ in ()).throw(__import__("requests").RequestException("down")),
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            __import__("requests").RequestException("down")
+        ),
     )
     text = format_status(LLMConfig())
     assert "command not found" in text
@@ -182,6 +184,109 @@ def test_model_list_does_not_scan_huggingface_hub():
     assert ".cache/huggingface" not in source
     ctl = Path("src/clis/agent/runtime_ctl.py").read_text(encoding="utf-8")
     assert "huggingface/hub" not in ctl
+
+
+def test_optional_resource_flags_stay_off_until_set():
+    from clis.agent.runtime_ctl import strata_argv, unsloth_argv
+
+    llama = LLMConfig()
+    apply_local_profile(llama, "llamacpp")
+    llama.runtime.model = "user/repo:Q4_K_M"
+    llama.model.name = "user/repo:Q4_K_M"
+    plain = llamacpp_argv(llama)
+    assert "--load-mode" not in plain
+    llama.runtime.load_mode = "mmap"
+    llama.runtime.cache_type_k = "q8_0"
+    flagged = llamacpp_argv(llama)
+    assert flagged[flagged.index("--load-mode") + 1] == "mmap"
+    assert flagged[flagged.index("--cache-type-k") + 1] == "q8_0"
+
+    unsloth = LLMConfig()
+    apply_local_profile(unsloth, "unsloth")
+    unsloth.runtime.model = "/tmp/model.gguf"
+    unsloth.model.name = "/tmp/model.gguf"
+    assert "--load-mode" not in unsloth_argv(unsloth)
+    unsloth.runtime.load_mode = "mlock"
+    assert unsloth_argv(unsloth)[unsloth_argv(unsloth).index("--load-mode") + 1] == "mlock"
+
+    strata = LLMConfig()
+    apply_local_profile(strata, "strata")
+    strata.runtime.model = "ultra"
+    strata.runtime.family = "qwen4-35b-a3b"
+    assert "--ple" not in strata_argv(strata)
+    strata.runtime.ple = "q4"
+    strata.runtime.mtp = "off"
+    launched = strata_argv(strata)
+    assert launched[launched.index("--ple") + 1] == "q4"
+    assert launched[launched.index("--mtp") + 1] == "off"
+
+
+def test_resource_slash_asks_to_save_or_relaunch():
+    load_mode = search_slash("/load-mode ", SlashContext(provider="llamacpp", load_mode="mmap"))
+    assert any(item.name == "mmap" and "current" in item.description for item in load_mode.rows)
+    chosen = search_slash("/load-mode mmap ", SlashContext(provider="llamacpp"))
+    assert [item.name for item in chosen.rows] == ["save", "--restart"]
+    settings = search_slash("/settings ", SlashContext(provider="strata"))
+    names = [item.name for item in settings.rows]
+    assert "ple" in names
+    assert "mtp" in names
+    assert "load_mode" not in names
+    ollama = search_slash("/settings ", SlashContext(provider="ollama"))
+    ollama_names = [item.name for item in ollama.rows]
+    assert "cache_k" in ollama_names
+    assert "ple" not in ollama_names
+
+
+def test_llamacpp_restart_fails_when_old_server_still_listens(tmp_path: Path, monkeypatch):
+    from clis.agent.runtime_ctl import RuntimePresence, apply_launch
+
+    (tmp_path / "llm.yaml").write_text(
+        "provider: llamacpp\nruntime:\n  model: user/repo:Q4\n",
+        encoding="utf-8",
+    )
+    manager = ConfigManager(config_dir=tmp_path)
+    config = manager.load_llm_config()
+    monkeypatch.setattr(
+        "clis.agent.runtime_manager.stop_runtime",
+        lambda provider: type("R", (), {"ok": False, "message": "No CLIS-owned process"})(),
+    )
+    monkeypatch.setattr(
+        "clis.agent.runtime_ctl.detect_local_runtimes",
+        lambda: [
+            RuntimePresence(
+                provider="llamacpp",
+                installed=True,
+                running=True,
+                base_url="http://127.0.0.1:9931/v1",
+            )
+        ],
+    )
+    started = []
+
+    def fake_start(cfg):
+        started.append(cfg)
+        return type("R", (), {"ok": True, "message": "started", "argv": []})()
+
+    monkeypatch.setattr("clis.agent.runtime_manager.start_runtime", fake_start)
+    result = apply_launch(config, restart=True)
+    assert result.ok is False
+    assert result.restarted is False
+    assert "still running" in result.message
+    assert started == []
+
+
+def test_resource_setting_saves_without_restart(tmp_path: Path):
+    (tmp_path / "llm.yaml").write_text(
+        "provider: llamacpp\nruntime:\n  model: user/repo:Q4\n",
+        encoding="utf-8",
+    )
+    manager = ConfigManager(config_dir=tmp_path)
+    result = handle_runtime_command(manager, "load-mode", "mmap")
+    assert result.ok
+    assert result.restarted is False
+    assert "Restart was not requested" in result.message
+    saved = manager.load_llm_config()
+    assert saved.runtime.load_mode == "mmap"
 
 
 def test_slash_runtime_lists_llamacpp_and_actions():
@@ -321,7 +426,9 @@ def test_print_runner_shows_load_progress(monkeypatch, tmp_path):
     finished = {"after_done": False}
 
     def fake_run_turn_drains(self, query):
-        yield AgentEvent(type="status", content="loading ollama · starting · 2s", meta={"phase": "loading"})
+        yield AgentEvent(
+            type="status", content="loading ollama · starting · 2s", meta={"phase": "loading"}
+        )
         yield AgentEvent(type="text", content="working", meta={"stream": "delta"})
         yield AgentEvent(type="done", content="ok")
         finished["after_done"] = True
