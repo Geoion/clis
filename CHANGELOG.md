@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.15 (2026-12-23)
+
+- The top status bar is gone. Wait progress, the spinner, and elapsed seconds stay on the line above the composer, after the file path.
+- While a reply is writing, scrolling up holds that place in the transcript. Scroll back to the bottom to follow the live end again.
+
 ## 0.2.14 (2026-12-23)
 
 - The status bar is two rows tall, so the wait phrase paints above the bottom rule. On a narrow terminal the path shrinks first and the wait stays visible. The same wait phrase also appears after the file path above the composer.
