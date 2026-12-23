@@ -29,8 +29,15 @@ COMMANDS: Dict[str, SlashCommand] = {
     "thinking": SlashCommand("thinking", "Same as /effort", "effort"),
     "model": SlashCommand("model", "Show or set the active LLM model", "model"),
     "runtime": SlashCommand("runtime", "Switch, install, start, or list runtime models", "runtime"),
-    "context": SlashCommand("context", "Set context size (256k). Add --restart to relaunch", "context"),
+    "context": SlashCommand(
+        "context", "Set context size (256k). Add --restart to relaunch", "context"
+    ),
     "kv": SlashCommand("kv", "Set Strata --kv (q4_0, int8, k8v4, fp16)", "kv"),
+    "load-mode": SlashCommand("load-mode", "llama.cpp/Unsloth --load-mode", "load-mode"),
+    "cache-k": SlashCommand("cache-k", "llama.cpp/Unsloth --cache-type-k", "cache-k"),
+    "cache-v": SlashCommand("cache-v", "llama.cpp/Unsloth --cache-type-v", "cache-v"),
+    "ple": SlashCommand("ple", "Strata --ple for Qwen4", "ple"),
+    "mtp": SlashCommand("mtp", "Strata --mtp on|off|auto", "mtp"),
     "port": SlashCommand("port", "Set the local runtime port", "port"),
     "apply": SlashCommand("apply", "Show or run the runtime launch command (--restart)", "apply"),
     "config": SlashCommand("config", "List, get, or set a setting", "config"),
@@ -42,7 +49,7 @@ COMMANDS: Dict[str, SlashCommand] = {
     "clear": SlashCommand("clear", "Clear the message view", "clear"),
     "compact": SlashCommand("compact", "Compact older history now", "compact"),
     "plan": SlashCommand("plan", "Plan mode: read only until the plan is confirmed", "plan"),
-    "doctor": SlashCommand("doctor", "Run environment health checks", "doctor"),
+    "doctor": SlashCommand("doctor", "Show runtime memory. memory on|off toggles it", "doctor"),
     "version": SlashCommand("version", "Show CLIS version", "version"),
     "exit": SlashCommand("exit", "Exit CLIS", "exit"),
     "quit": SlashCommand("quit", "Exit CLIS", "quit"),
@@ -73,7 +80,7 @@ def resolve(name: str) -> Optional[SlashCommand]:
     return COMMANDS.get(name.lower())
 
 
-def search_commands(query: str, limit: int = 24) -> List[SlashCommand]:
+def search_commands(query: str, limit: int = 40) -> List[SlashCommand]:
     """
     Filter the catalog for the command-mode suggest panel.
 
@@ -113,12 +120,18 @@ _DRILL_COMMANDS = frozenset(
         "runtime",
         "context",
         "kv",
+        "load-mode",
+        "cache-k",
+        "cache-v",
+        "ple",
+        "mtp",
         "port",
         "apply",
         "config",
         "settings",
         "tree",
         "resume",
+        "doctor",
     }
 )
 
@@ -151,6 +164,35 @@ _KV_TYPES = (
     ("fp16", "Strata KV cache fp16"),
 )
 
+_LOAD_MODES = (
+    ("auto", "Runtime default loading"),
+    ("mmap", "Memory-map the model"),
+    ("mlock", "Keep weights in RAM"),
+    ("mmap+mlock", "mmap and keep weights in RAM"),
+    ("none", "No special loading mode"),
+    ("dio", "Direct I/O when available"),
+)
+
+_CACHE_TYPES = (
+    ("f16", "KV cache f16"),
+    ("q8_0", "KV cache q8_0"),
+    ("q4_0", "KV cache q4_0"),
+    ("bf16", "KV cache bf16"),
+)
+
+_PLE_VALUES = (
+    ("q4", "PLE table q4"),
+    ("q8", "PLE table q8"),
+    ("default", "Build default PLE table"),
+    ("bf16", "PLE table bf16"),
+)
+
+_MTP_VALUES = (
+    ("auto", "Let Strata decide"),
+    ("on", "Enable MTP"),
+    ("off", "Disable MTP"),
+)
+
 _PORTS = (
     ("11434", "Ollama default"),
     ("8080", "Strata default"),
@@ -178,7 +220,9 @@ _HIDE = (
     ("false", "Show the thinking text"),
 )
 
-_LAUNCH_COMMANDS = frozenset({"model", "context", "kv", "port"})
+_LAUNCH_COMMANDS = frozenset(
+    {"model", "context", "kv", "port", "load-mode", "cache-k", "cache-v", "ple", "mtp"}
+)
 
 
 @dataclass
@@ -193,6 +237,11 @@ class SlashContext:
     hide_thinking: str = ""
     temperature: str = ""
     port: str = ""
+    load_mode: str = ""
+    cache_k: str = ""
+    cache_v: str = ""
+    ple: str = ""
+    mtp: str = ""
     permission_mode: str = "default"
     session_id: str = ""
     models: Tuple[str, ...] = ()
@@ -200,6 +249,7 @@ class SlashContext:
     models_state: str = "idle"
     refresh_note: str = ""
     runtime_status: Dict[str, str] = field(default_factory=dict)
+    doctor_memory: str = "on"
     sessions: Tuple[Tuple[str, str], ...] = ()
     sessions_loaded: bool = False
     # (id, label, description) for the current session tree
@@ -450,6 +500,37 @@ def _effort_menu(command: str, ctx: SlashContext) -> SlashMenu:
     )
 
 
+def _resource_menu(command: str, ctx: SlashContext) -> SlashMenu:
+    current = {
+        "load-mode": ctx.load_mode,
+        "cache-k": ctx.cache_k,
+        "cache-v": ctx.cache_v,
+        "ple": ctx.ple,
+        "mtp": ctx.mtp,
+    }.get(command, "")
+    choices = {
+        "load-mode": _LOAD_MODES,
+        "cache-k": _CACHE_TYPES,
+        "cache-v": _CACHE_TYPES,
+        "ple": _PLE_VALUES,
+        "mtp": _MTP_VALUES,
+    }[command]
+    question = f"Choose {command}"
+    if command in ("load-mode", "cache-v") and ctx.provider not in ("llamacpp", "unsloth"):
+        question = "llama.cpp and Unsloth use this. Choose a value"
+    if command == "cache-k" and ctx.provider not in ("llamacpp", "unsloth", "ollama"):
+        question = "llama.cpp, Unsloth, or Ollama use this. Choose a value"
+    if command in ("ple", "mtp") and ctx.provider != "strata":
+        question = "Only strata uses this. Choose a value"
+    marked = _with_current(choices, current, f"Current {command}")
+    action = "drill" if _needs_restart(ctx, command) else "run"
+    return SlashMenu(
+        title=f"/{command}",
+        question=question,
+        rows=_choice_rows(f"/{command}", marked, current, action),
+    )
+
+
 def _kv_menu(ctx: SlashContext) -> SlashMenu:
     question = "Choose a KV type"
     if ctx.provider != "strata":
@@ -477,6 +558,54 @@ def _port_menu(ctx: SlashContext) -> SlashMenu:
     rows = _choice_rows("/port", choices, ctx.port, action)
     rows.append(_other("Type a port"))
     return SlashMenu(title="/port", question="Choose a port", rows=rows)
+
+
+def _doctor_menu(done: List[str], ctx: SlashContext) -> SlashMenu:
+    """Show or hide the observe-only runtime memory section."""
+    showing = (ctx.doctor_memory or "on") != "off"
+    if not done:
+        return SlashMenu(
+            title="/doctor",
+            question="Show runtime memory, or hide that section",
+            rows=[
+                _row("/doctor show", "show", "Show the memory report", "show", "run"),
+                _row(
+                    "/doctor memory",
+                    "memory",
+                    "Memory section is on" if showing else "Memory section is off",
+                    "memory",
+                    "drill",
+                ),
+            ],
+        )
+    if done[0] == "show":
+        return SlashMenu(
+            title="/doctor › show",
+            question="Show the report",
+            rows=[_row("/doctor show", "show", "Show the memory report", "show", "run")],
+        )
+    if done[0] == "memory":
+        if len(done) == 1:
+            choices = _with_current(
+                (
+                    ("on", "Show RSS, footprint, compressed memory, and swap"),
+                    ("off", "Hide the memory section"),
+                ),
+                "on" if showing else "off",
+                "Current memory display",
+            )
+            return SlashMenu(
+                title="/doctor › memory",
+                question="Show or hide runtime memory",
+                rows=_choice_rows("/doctor memory", choices, "on" if showing else "off", "run"),
+            )
+        value = done[1]
+        return SlashMenu(
+            title=f"/doctor › memory › {value}",
+            question="Apply this value",
+            rows=[_row(f"/doctor memory {value}", value, "Apply this value", value, "run")],
+        )
+    return SlashMenu(title="/doctor", question="Unknown option", rows=[])
 
 
 def _apply_menu(done: List[str]) -> SlashMenu:
@@ -513,9 +642,24 @@ _SETTINGS_ROWS = (
     ("model.temperature", "Temperature"),
     ("context", "Context size"),
     ("kv", "Strata KV type"),
+    ("load_mode", "Load mode"),
+    ("cache_k", "Cache type K"),
+    ("cache_v", "Cache type V"),
+    ("ple", "Strata PLE"),
+    ("mtp", "Strata MTP"),
     ("port", "Port"),
     ("permission_mode", "Permission mode"),
 )
+
+
+def _setting_visible(key: str, ctx: SlashContext) -> bool:
+    if key in ("load_mode", "cache_v"):
+        return ctx.provider in ("llamacpp", "unsloth")
+    if key == "cache_k":
+        return ctx.provider in ("llamacpp", "unsloth", "ollama")
+    if key in ("kv", "ple", "mtp"):
+        return ctx.provider == "strata"
+    return True
 
 
 def _setting_value(key: str, ctx: SlashContext) -> str:
@@ -527,6 +671,11 @@ def _setting_value(key: str, ctx: SlashContext) -> str:
         "model.temperature": ctx.temperature,
         "context": ctx.context,
         "kv": ctx.kv,
+        "load_mode": ctx.load_mode,
+        "cache_k": ctx.cache_k,
+        "cache_v": ctx.cache_v,
+        "ple": ctx.ple,
+        "mtp": ctx.mtp,
         "port": ctx.port,
         "permission_mode": ctx.permission_mode,
     }
@@ -580,6 +729,35 @@ def _settings_value_menu(key: str, ctx: SlashContext) -> SlashMenu:
             question=question,
             rows=_choice_rows(prefix, choices, ctx.kv, action),
         )
+    resource_commands = {
+        "load_mode": "load-mode",
+        "cache_k": "cache-k",
+        "cache_v": "cache-v",
+        "ple": "ple",
+        "mtp": "mtp",
+    }
+    if key in resource_commands:
+        menu = _resource_menu(resource_commands[key], ctx)
+        return SlashMenu(
+            title=title,
+            question=menu.question,
+            rows=_choice_rows(
+                prefix,
+                [
+                    (item.name, item.description.replace("  current", ""))
+                    for item in menu.rows
+                    if item.action != "other"
+                ],
+                {
+                    "load_mode": ctx.load_mode,
+                    "cache_k": ctx.cache_k,
+                    "cache_v": ctx.cache_v,
+                    "ple": ctx.ple,
+                    "mtp": ctx.mtp,
+                }[key],
+                "drill" if _needs_restart(ctx, resource_commands[key]) else "run",
+            ),
+        )
     if key == "permission_mode":
         choices = _with_current(
             (
@@ -616,6 +794,7 @@ def _settings_menu(done: List[str], ctx: SlashContext) -> SlashMenu:
                 "drill",
             )
             for key, _label in _SETTINGS_ROWS
+            if _setting_visible(key, ctx)
         ]
         return SlashMenu(title="/settings", question="Choose a setting", rows=rows)
     key = done[0]
@@ -626,7 +805,17 @@ def _settings_menu(done: List[str], ctx: SlashContext) -> SlashMenu:
     value = done[1]
     prefix = f"/settings {key} {value}"
     title = f"/settings › {key} › {value}"
-    restart_key = {"model.name": "model", "context": "context", "kv": "kv", "port": "port"}.get(key)
+    restart_key = {
+        "model.name": "model",
+        "context": "context",
+        "kv": "kv",
+        "port": "port",
+        "load_mode": "load-mode",
+        "cache_k": "cache-k",
+        "cache_v": "cache-v",
+        "ple": "ple",
+        "mtp": "mtp",
+    }.get(key)
     if restart_key and _needs_restart(ctx, restart_key):
         return SlashMenu(
             title=title,
@@ -683,8 +872,7 @@ def _resume_menu(ctx: SlashContext) -> SlashMenu:
 def _config_keys(action: str) -> List[SlashCompletion]:
     action_name = "drill" if action == "set" else "run"
     return [
-        _row(f"/config {action} {key}", key, desc, key, action_name)
-        for key, desc in _CONFIG_KEYS
+        _row(f"/config {action} {key}", key, desc, key, action_name) for key, desc in _CONFIG_KEYS
     ]
 
 
@@ -738,7 +926,9 @@ def _config_menu(done: List[str], ctx: SlashContext) -> SlashMenu:
         return SlashMenu(
             title="/config › list",
             question="Run this command",
-            rows=[_row("/config list", "list", "Show the settings changed from here", "list", "run")],
+            rows=[
+                _row("/config list", "list", "Show the settings changed from here", "list", "run")
+            ],
         )
     if action not in ("get", "set"):
         return SlashMenu(title="/config", question="Unknown action", rows=[])
@@ -822,6 +1012,10 @@ def _arg_menu(draft: SlashDraft, ctx: SlashContext) -> SlashMenu:
         if done:
             return _apply_value("kv", done[0], ctx)
         return _kv_menu(ctx)
+    if name in ("load-mode", "cache-k", "cache-v", "ple", "mtp"):
+        if done:
+            return _apply_value(name, done[0], ctx)
+        return _resource_menu(name, ctx)
     if name == "context":
         if done:
             return _apply_value("context", done[0], ctx)
@@ -855,6 +1049,8 @@ def _arg_menu(draft: SlashDraft, ctx: SlashContext) -> SlashMenu:
                 _row("/plan off", "off", "Leave plan mode", "off", "run"),
             ],
         )
+    if name == "doctor":
+        return _doctor_menu(done, ctx)
     if name == "settings":
         return _settings_menu(done, ctx)
     if name == "tree":
@@ -988,8 +1184,3 @@ def list_help() -> str:
         "Esc cancel turn · Ctrl+C cancel or clear · Ctrl+D quit · Ctrl+T thinking · Shift+Tab effort"
     )
     return "\n".join(lines)
-
-
-
-
-
