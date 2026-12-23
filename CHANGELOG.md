@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.16 (2026-12-24)
+
+- `clis doctor` and TUI `/doctor` print an observe-only runtime memory section: RAM, compressed memory, swap, and each runtime's pid list, RSS, and physical footprint. `/doctor memory off` hides that section for the current TUI session. CLIS does not limit those processes.
+- Optional launch settings stay unset by default: `/load-mode`, `/cache-k`, `/cache-v`, `/ple`, and `/mtp`. Saving writes `llm.yaml`. `--restart` relaunches only the runtime.
+
 ## 0.2.15 (2026-12-23)
 
 - The top status bar is gone. Wait progress, the spinner, and elapsed seconds stay on the line above the composer, after the file path.
