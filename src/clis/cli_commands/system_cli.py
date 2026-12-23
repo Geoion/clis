@@ -40,7 +40,7 @@ def version() -> None:
     """Show version information"""
     from clis import __version__
     from clis.utils.platform import get_platform, get_clis_dir
-    
+
     click.echo(f"CLIS version {__version__}")
     click.echo(f"Platform: {get_platform()}")
     click.echo(f"Config directory: {get_clis_dir()}")
@@ -54,46 +54,49 @@ def doctor() -> None:
     from pathlib import Path
     from rich.console import Console
     from rich.table import Table
-    
+
     from clis import __version__
     from clis.config import ConfigManager
     from clis.utils.platform import get_clis_dir, get_platform
-    
+
     console = Console()
     console.print("\n[bold cyan]🏥 CLIS Doctor - Environment Check[/bold cyan]\n")
-    
+
     # System Info
     console.print("[bold]System Information:[/bold]")
     sys_table = Table(show_header=False)
     sys_table.add_column("Key", style="cyan")
     sys_table.add_column("Value", style="green")
-    
+
     sys_table.add_row("CLIS Version", __version__)
-    sys_table.add_row("Python Version", f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}")
+    sys_table.add_row(
+        "Python Version",
+        f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
+    )
     from clis.native import native_status
 
     sys_table.add_row("Native module", native_status())
     sys_table.add_row("Platform", get_platform())
     sys_table.add_row("OS", f"{platform.system()} {platform.release()}")
     sys_table.add_row("Architecture", platform.machine())
-    
+
     console.print(sys_table)
-    
+
     # Configuration
     console.print("\n[bold]Configuration:[/bold]")
     config_manager = ConfigManager()
     config_dir = get_clis_dir() / "config"
-    
+
     config_table = Table(show_header=False)
     config_table.add_column("Item", style="cyan")
     config_table.add_column("Status", style="green")
-    
+
     # Check config directory
     if config_dir.exists():
         config_table.add_row("Config Directory", f"✅ {config_dir}")
     else:
         config_table.add_row("Config Directory", f"❌ Not found: {config_dir}")
-    
+
     # Check config files
     required_configs = ["llm.yaml", "safety.yaml", "base.yaml"]
     for config_file in required_configs:
@@ -102,9 +105,9 @@ def doctor() -> None:
             config_table.add_row(f"  {config_file}", "✅ Found")
         else:
             config_table.add_row(f"  {config_file}", "❌ Missing")
-    
+
     console.print(config_table)
-    
+
     # LLM Configuration
     console.print("\n[bold]LLM Configuration:[/bold]")
     llm_config = None
@@ -113,19 +116,20 @@ def doctor() -> None:
         llm_table = Table(show_header=False)
         llm_table.add_column("Key", style="cyan")
         llm_table.add_column("Value", style="green")
-        
+
         llm_table.add_row("Provider", llm_config.provider)
         llm_table.add_row("Model", llm_config.model.name)
-        
+
         if llm_config.provider == "unsloth":
             import os
+
             if llm_config.api.key or os.environ.get("UNSLOTH_API_KEY"):
                 llm_table.add_row("API Key", "set")
             else:
                 llm_table.add_row("API Key", "missing (UNSLOTH_API_KEY)")
-        
+
         console.print(llm_table)
-        
+
     except Exception as e:
         llm_config = None
         console.print(f"[red]❌ Error loading LLM config: {e}[/red]")
@@ -137,14 +141,27 @@ def doctor() -> None:
         console.print(format_status(llm_config), markup=False, highlight=False)
     except Exception as e:
         console.print(f"[red]  Error checking runtimes: {e}[/red]")
-    
+
+    console.print("\n[bold]Runtime memory:[/bold]")
+    try:
+        from clis.agent.runtime_memory import format_memory_report
+
+        console.print(
+            format_memory_report(config=llm_config, include_full_checks=False),
+            markup=False,
+            highlight=False,
+        )
+    except Exception as e:
+        console.print(f"[red]  Error reading runtime memory: {e}[/red]")
+
     # Skills
     console.print("\n[bold]Skills:[/bold]")
     try:
         from clis.router import SkillRouter
+
         router = SkillRouter()
         skills = router.list_skills()
-        
+
         console.print(f"  Found {len(skills)} skill(s)")
         if skills:
             for skill in skills[:5]:  # Show first 5
@@ -153,13 +170,13 @@ def doctor() -> None:
                 console.print(f"    ... and {len(skills) - 5} more")
     except Exception as e:
         console.print(f"[red]  Error loading skills: {e}[/red]")
-    
+
     # Dependencies
     console.print("\n[bold]Dependencies:[/bold]")
     deps_table = Table(show_header=False)
     deps_table.add_column("Package", style="cyan")
     deps_table.add_column("Status", style="green")
-    
+
     required_deps = ["click", "rich", "pydantic", "yaml"]
     for dep in required_deps:
         try:
@@ -167,9 +184,9 @@ def doctor() -> None:
             deps_table.add_row(dep, "✅ Installed")
         except ImportError:
             deps_table.add_row(dep, "❌ Missing")
-    
+
     console.print(deps_table)
-    
+
     # Summary
     console.print("\n[bold green]✅ Environment check complete![/bold green]")
     console.print("\n💡 Tips:")
@@ -278,21 +295,22 @@ def init(provider: str = None) -> None:
             base_url=selected.base_url if selected.running else None,
         )
         click.echo("Configuration files created.")
-        
+
         from clis.utils.platform import get_clis_dir
+
         config_dir = get_clis_dir() / "config"
         click.echo(f"\n📁 Configuration directory: {config_dir}")
         click.echo("\nYou can edit these files to customize your settings:")
         click.echo("  • llm.yaml - LLM provider and model settings")
         click.echo("  • safety.yaml - Safety and security settings")
         click.echo("  • base.yaml - General settings")
-        
+
         click.echo("\n🎉 CLIS is ready to use!")
         click.echo("\nNext steps:")
         click.echo("  • Run [cyan]clis doctor[/cyan] to verify installation")
         click.echo("  • Run [cyan]clis skill list[/cyan] to see available skills")
         click.echo("  • Run clis to open the TUI")
-        
+
     except Exception as e:
         click.echo(f"\n❌ Error: {e}")
         click.echo("Please check the error message and try again.")
