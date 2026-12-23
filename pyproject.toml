@@ -1,6 +1,6 @@
 [project]
 name = "clis"
-version = "0.2.14"
+version = "0.2.15"
 description = "AI coding agent for the terminal with Textual TUI and open-source LLMs"
 readme = "README.md"
 authors = [
