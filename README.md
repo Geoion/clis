@@ -4,7 +4,7 @@ Local coding agent for Ollama, Strata, Unsloth, and llama.cpp.
 
 [![Python Version](https://img.shields.io/badge/python-3.8%2B-blue)](https://www.python.org/downloads/)
 [![License](https://img.shields.io/badge/license-Apache%202.0-green)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.2.15-orange)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.2.16-orange)](CHANGELOG.md)
 
 CLIS runs against a local LLM on this machine: Ollama, Strata, Unsloth, or llama.cpp.
 
@@ -96,20 +96,24 @@ Slash commands:
 | `/runtime` | Switch `ollama`, `strata`, `unsloth`, or `llamacpp`. Also `install`, `upgrade`, `start`, `stop`, and `models` |
 | `/context` | Set the context size, for example `256k`. Add `--restart` to relaunch Strata, Unsloth, or llama.cpp |
 | `/kv` | Strata `--kv`: `q4_0`, `int8`, `k8v4`, `fp16` |
+| `/load-mode` | llama.cpp or Unsloth `--load-mode`. Unset keeps the runtime default |
+| `/cache-k`, `/cache-v` | llama.cpp or Unsloth KV cache type. Ollama `/cache-k` applies only when CLIS starts `ollama serve` |
+| `/ple`, `/mtp` | Strata `--ple` and `--mtp`. Unset keeps the runtime default |
 | `/port` | Local runtime port |
 | `/apply` | Show or run the launch command. `--restart` relaunches |
 | `/effort`, `/thinking` | Thinking level: `off`, `low`, `medium`, `high` |
 | `/config` | `list`, `get <key>`, `set <key> <value>` on `~/.clis/config/llm.yaml` |
-| `/settings` | Change runtime, model, thinking, temperature, context, KV, or port |
+| `/settings` | Change runtime, model, thinking, temperature, context, KV, load mode, cache type, PLE, MTP, or port |
 | `/tree` | Move to an earlier point in this session and keep the other branch |
 | `/session`, `/new`, `/resume` | Current session, a new session, or resume by id |
 | `/clear` | Clear the message view |
 | `/compact` | Compact older history now |
 | `/plan` | Plan mode: read only until you confirm the plan or run `/plan off` |
-| `/doctor`, `/version`, `/help` | Health check, version, command list |
+| `/doctor` | Runtime memory in the selector. `/doctor memory on` shows it, `/doctor memory off` hides it for this session |
+| `/version`, `/help` | Version and command list |
 | `/exit` | Quit |
 
-Choosing `/model` or `/runtime` refreshes that list while the selector stays open. `/model` reads the current runtime's own model list. A failed refresh keeps the previous list. `/model`, `/context`, `/kv`, and `/port` ask whether to relaunch when the runtime is Strata, Unsloth, or llama.cpp. A finished setting updates the line above the composer. `/help`, `/version`, `/session`, `/doctor`, `/config list`, and runtime actions show their text in the selector until Esc.
+Choosing `/model` or `/runtime` refreshes that list while the selector stays open. `/model` reads the current runtime's own model list. A failed refresh keeps the previous list. `/model`, `/context`, `/kv`, `/load-mode`, `/cache-k`, `/cache-v`, `/ple`, `/mtp`, and `/port` ask whether to relaunch when the runtime is Strata, Unsloth, or llama.cpp. A finished setting updates the line above the composer. `/help`, `/version`, `/session`, `/doctor`, `/config list`, and runtime actions show their text in the selector until Esc.
 
 `/tree` marks the current path. Choosing a user message puts that text back in the composer, and the next send starts a new branch. Choosing an assistant message or a tool result continues from that point. The other branch stays in the session file.
 
@@ -196,7 +200,7 @@ model:
     desired_window: 262144
 ```
 
-Long sessions compact older history: tool output is shortened first, and older turns can be summarized when that is still over the window. The line above the composer shows runtime load, prompt-read progress, packed occupancy, and a short note when history is compacted. `clis -p` starts that load immediately and prints the same progress on stderr. Stdout gets the final answer. The turn keeps running until the session is saved. When a tool call starts, the wait status leaves reading. Relative tool paths resolve against the session directory. Ollama, Strata, Unsloth, and llama.cpp all use this early load. Ollama also loads the configured model before the first message. `/compact` runs that packing immediately. Context estimates use the running model's tokenizer when that tokenizer can be read, and the character estimate otherwise. `grep`, `list_files`, `read_file`, `edit_file`, `search_replace`, and that packing use the `clis_native` extension when it is installed. Repeated listings in one process reuse the last walk until a directory changes. Definition and reference searches skip the same hidden and gitignored paths. `CLIS_NATIVE=0` keeps the Python path. `clis doctor` prints which one is active.
+Long sessions compact older history: tool output is shortened first, and older turns can be summarized when that is still over the window. The line above the composer shows runtime load, prompt-read progress, packed occupancy, and a short note when history is compacted. `clis -p` starts that load immediately and prints the same progress on stderr. Stdout gets the final answer. The turn keeps running until the session is saved. When a tool call starts, the wait status leaves reading. Relative tool paths resolve against the session directory. Ollama, Strata, Unsloth, and llama.cpp all use this early load. Ollama also loads the configured model before the first message. `/compact` runs that packing immediately. Context estimates use the running model's tokenizer when that tokenizer can be read, and the character estimate otherwise. `grep`, `list_files`, `read_file`, `edit_file`, `search_replace`, and that packing use the `clis_native` extension when it is installed. Repeated listings in one process reuse the last walk until a directory changes. Definition and reference searches skip the same hidden and gitignored paths. `CLIS_NATIVE=0` keeps the Python path. `clis doctor` prints which one is active. It also prints an observe-only runtime memory section: RAM, compressed memory, swap, and each runtime's pid list, RSS, and physical footprint. CLIS does not limit those processes.
 
 `clis --debug` or `CLIS_TIMING=1` prints startup time and per-turn pack, model, and tool time.
 
