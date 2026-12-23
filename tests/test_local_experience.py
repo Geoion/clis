@@ -27,7 +27,7 @@ from clis.session.models import Session
 from clis.tools.builtin import ExecuteCommandTool, ReadFileTool
 from clis.tools.filesystem.edit_file import EditFileTool
 from clis.tools.workspace import bind_workspace, clear_workspace
-from clis.tui.widgets.status_bar import StatusBar
+from clis.tui.widgets.prompt_tags import PromptTags
 
 
 def test_occupancy_and_wait_status_text():
@@ -48,9 +48,9 @@ def test_occupancy_and_wait_status_text():
         elapsed_s=8,
     )
     assert "8s" in estimated
-    bar = StatusBar()
-    bar.update_status(state=reading)
-    assert bar._state == reading
+    tags = PromptTags()
+    tags.update_status(state=reading)
+    assert tags._state == reading
 
 
 def test_turn_announces_wait_phases(tmp_path: Path, monkeypatch):
