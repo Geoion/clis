@@ -8,7 +8,9 @@ backgrounds — avoid opaque hex ``on`` colors.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional
@@ -16,6 +18,11 @@ from typing import List, Optional
 from textual.app import ComposeResult
 from textual.containers import Horizontal
 from textual.widgets import Static
+
+_SPIN = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
+_QUIET = ("", "idle", "load failed")
+_SECONDS = re.compile(r"(?:^| · )\d+s(?: · |$)")
+_SHOWN_QUIET = ("load failed", "confirm")
 
 
 @dataclass
@@ -136,11 +143,82 @@ class PromptTags(Horizontal):
     }
     """
 
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._state = "idle"
+        self._timing = ""
+        self._frame = 0
+        self._phase_started = 0.0
+        self._row_markup = ""
+
     def compose(self) -> ComposeResult:
         yield Static("", id="prompt-tags-row", markup=True)
 
+    def on_mount(self) -> None:
+        self.set_interval(0.1, self._tick)
+
     def on_resize(self) -> None:
         self._render_row()
+
+    def update_status(
+        self,
+        model: Optional[str] = None,
+        session_id: Optional[str] = None,
+        cwd: Optional[str] = None,
+        state: Optional[str] = None,
+        timing: Optional[str] = None,
+    ) -> None:
+        """Update the wait phrase, model, or path shown above the composer."""
+        del session_id
+        refresh = False
+        if model is not None:
+            self._model = model
+            refresh = True
+        if cwd is not None:
+            self._cwd = cwd
+            refresh = True
+        if state is not None:
+            if state != self._state:
+                self._phase_started = time.monotonic()
+            self._state = state
+            if self._busy():
+                self._timing = ""
+        if timing is not None:
+            self._timing = timing
+        if refresh:
+            self.refresh_tags(cwd=getattr(self, "_cwd", None), model=getattr(self, "_model", None))
+            return
+        self._render_row()
+
+    def _tick(self) -> None:
+        if not self._busy():
+            return
+        self._frame = (self._frame + 1) % len(_SPIN)
+        self._render_row()
+
+    def _busy(self) -> bool:
+        state = self._state or ""
+        if state in _QUIET or state.startswith("shell:") or state.startswith("mode:"):
+            return False
+        return True
+
+    def wait_label(self) -> str:
+        """Spinner and wait phrase after the path. Empty while idle."""
+        if self._busy():
+            return f"{_SPIN[self._frame]} {self._shown_state()}".strip()
+        state = self._state or ""
+        if state in _SHOWN_QUIET:
+            return state
+        return ""
+
+    def _shown_state(self) -> str:
+        state = self._state or ""
+        if not self._busy() or _SECONDS.search(state) or self._phase_started <= 0:
+            return state
+        elapsed = int(time.monotonic() - self._phase_started)
+        if elapsed >= 1:
+            return f"{state} · {elapsed}s"
+        return state
 
     def refresh_tags(
         self,
@@ -166,22 +244,15 @@ class PromptTags(Horizontal):
         )
         self._render_row()
 
-    def set_wait(self, wait: str) -> None:
-        """Show the current wait phrase immediately after the file path."""
-        wait = wait or ""
-        if wait == getattr(self, "_wait", ""):
-            return
-        self._wait = wait
-        self._render_row()
-
     def _render_row(self) -> None:
         tags = getattr(self, "_tags", None)
         if not tags:
             return
         shown_rate = getattr(self, "_rate", "")
         open_todos = getattr(self, "_todos", 0)
-        wait = getattr(self, "_wait", "")
-        path_budget = self._path_budget(tags, shown_rate, open_todos, wait)
+        wait = self.wait_label()
+        timing = "" if self._busy() else getattr(self, "_timing", "")
+        path_budget = self._path_budget(tags, shown_rate, open_todos, wait, timing)
         parts: List[str] = []
         for tag in tags:
             value = tag.value
@@ -193,10 +264,17 @@ class PromptTags(Horizontal):
                 parts.append(f"[bold]{wait}[/]")
             if tag.key == "path" and shown_rate:
                 parts.append(f"[dim]{shown_rate}[/]")
+            if tag.key == "path" and timing:
+                parts.append(f"[dim]{timing}[/]")
         if open_todos:
             parts.append(f"[dim]todo {open_todos}[/]")
         sep = "[dim] · [/]"
-        self.query_one("#prompt-tags-row", Static).update(sep.join(parts))
+        markup = sep.join(parts)
+        self._row_markup = markup
+        try:
+            self.query_one("#prompt-tags-row", Static).update(markup)
+        except Exception:
+            return
 
     def _path_budget(
         self,
@@ -204,8 +282,12 @@ class PromptTags(Horizontal):
         rate: str,
         todos: int,
         wait: str,
+        timing: str = "",
     ) -> int:
-        row = self.query_one("#prompt-tags-row", Static)
+        try:
+            row = self.query_one("#prompt-tags-row", Static)
+        except Exception:
+            return 0
         width = row.size.width
         if width <= 0:
             return 0
@@ -219,7 +301,7 @@ class PromptTags(Horizontal):
             else:
                 used += len(text)
             pieces += 1
-        extras = [item for item in (wait, rate, f"todo {todos}" if todos else "") if item]
+        extras = [item for item in (wait, rate, timing, f"todo {todos}" if todos else "") if item]
         used += sum(len(item) for item in extras)
         pieces += len(extras)
         if pieces > 1:
