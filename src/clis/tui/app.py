@@ -2,7 +2,7 @@
 CLIS Textual application — Oh My Pi / OpenCode–inspired coding agent TUI.
 
 Layout (top → bottom):
-  StatusBar → MessageList → PromptTags → SlashSelector → Composer
+  MessageList → PromptTags → SlashSelector → Composer
 
 The composer stays in agent mode. Typing / replaces it with the selector.
 
@@ -36,7 +36,7 @@ from clis.tui.commands import (
 from clis.tui.theme import preferred_textual_theme
 from clis.tui.styles import APP_CSS
 from clis.tui.terminal import detect_terminal, warp_hint_message
-from clis.tui.widgets import InputPanel, MessageList, StatusBar
+from clis.tui.widgets import InputPanel, MessageList
 from clis.tui.widgets.composer import Composer
 from clis.tui.widgets.prompt_tags import PromptTags
 from clis.tui.widgets.slash_selector import SlashSelector
@@ -222,9 +222,11 @@ class ClisApp(App):
         return ""
 
     def compose(self) -> ComposeResult:
-        yield StatusBar(id="status")
         yield MessageList(id="messages")
         yield InputPanel(id="input-panel")
+
+    def _prompt_status(self) -> PromptTags:
+        return self.query_one("#prompt-tags", PromptTags)
 
     def _refresh_prompt_tags(self) -> None:
         """Recompute Warp-style context pills (branch, path, model)."""
@@ -235,16 +237,6 @@ class ClisApp(App):
             rate=self._token_rate,
             todos=sum(1 for item in (self.session.todos or []) if item.get("status") != "done"),
         )
-        self._sync_prompt_wait()
-
-    def _sync_prompt_wait(self) -> None:
-        """Mirror the live wait phrase onto the prompt strip, after the path."""
-        try:
-            status = self.query_one("#status", StatusBar)
-            tags = self.query_one("#prompt-tags", PromptTags)
-        except Exception:
-            return
-        tags.set_wait(status.wait_label())
 
     def on_mount(self) -> None:
         from clis.utils.timing import log_startup, mark
@@ -258,13 +250,12 @@ class ClisApp(App):
             self.ansi_color = True
 
         cwd = self.session.cwd or os.getcwd()
-        status = self.query_one("#status", StatusBar)
-        status.update_status(
+        self._refresh_prompt_tags()
+        self._prompt_status().update_status(
             model=self._model_name,
             cwd=cwd,
             state="idle",
         )
-        self._refresh_prompt_tags()
         from clis.tui.macos_icon import apply_clis_dock_icon
 
         apply_clis_dock_icon()
@@ -629,7 +620,7 @@ class ClisApp(App):
         self._sync_composer_cwd()
         if event.mode != "shell":
             composer.clear_shell_ghost()
-        self.query_one("#status", StatusBar).update_status(state=f"mode:{event.mode}")
+        self._prompt_status().update_status(state=f"mode:{event.mode}")
 
     def on_composer_cancel_requested(self, event: Composer.CancelRequested) -> None:
         event.stop()
@@ -824,7 +815,7 @@ class ClisApp(App):
             preview=preview,
             preview_command=preview_command,
         )
-        self.query_one("#status", StatusBar).update_status(state="confirm")
+        self._prompt_status().update_status(state="confirm")
 
     def _compact_now(self) -> str:
         """Pack the current session and report what changed."""
@@ -924,7 +915,7 @@ class ClisApp(App):
         self._model_name = self._resolve_model_name()
         self._refresh_prompt_tags()
         try:
-            self.query_one("#status", StatusBar).update_status(model=self._model_name)
+            self._prompt_status().update_status(model=self._model_name)
         except Exception:
             pass
 
@@ -1065,7 +1056,7 @@ class ClisApp(App):
                 auto_approve=False,
             )
             self._replay_session()
-            self.query_one("#status", StatusBar).update_status(state="idle")
+            self._prompt_status().update_status(state="idle")
             self._refresh_prompt_tags()
             self._sync_composer_cwd()
             if selector.is_open:
@@ -1086,7 +1077,7 @@ class ClisApp(App):
                 auto_approve=False,
             )
             self._replay_session()
-            self.query_one("#status", StatusBar).update_status(state="idle")
+            self._prompt_status().update_status(state="idle")
             self._refresh_prompt_tags()
             self._sync_composer_cwd()
             if selector.is_open:
@@ -1242,9 +1233,7 @@ class ClisApp(App):
         if state is None:
             return
         # Brief status nudge only when cards exist
-        self.query_one("#status", StatusBar).update_status(
-            state="shell:expanded" if state else "shell:collapsed"
-        )
+        self._prompt_status().update_status(state="shell:expanded" if state else "shell:collapsed")
 
     def _run_shell(self, command: str) -> None:
         """Execute via user shell profile (shell mode — no LLM)."""
@@ -1254,7 +1243,7 @@ class ClisApp(App):
         self._pending_shell_card = messages.add_shell_pending(
             command, artifact=self._shell_artifact
         )
-        self.query_one("#status", StatusBar).update_status(state="running command")
+        self._prompt_status().update_status(state="running command")
         composer = self.query_one("#composer", Composer)
         composer.busy = True
         self._turn_active = True
@@ -1276,7 +1265,7 @@ class ClisApp(App):
             card.apply_result(result)
         else:
             messages.add_shell_result(result, artifact=self._shell_artifact or 1)
-        messages.scroll_end(animate=False)
+        messages.scroll_if_following()
         # Persist lightly on session for context when switching to agent later
         body = result.output
         self.session.add_message("user", f"[shell] {result.command}")
@@ -1291,7 +1280,7 @@ class ClisApp(App):
         """Start an LLM agent turn from agent mode (or slash-routed agent path)."""
         messages = self.query_one("#messages", MessageList)
         messages.add_message("user", text)
-        status = self.query_one("#status", StatusBar)
+        status = self._prompt_status()
         if self._runtime_loading and (
             status._state.startswith("loading") or status._state in ("loading", "starting")
         ):
@@ -1323,7 +1312,7 @@ class ClisApp(App):
             messages.seal_stream()
             return
         if event.type == "status":
-            status = self.query_one("#status", StatusBar)
+            status = self._prompt_status()
             content = event.content or "starting"
             current = status._state or ""
             if content == "starting" and (current.startswith("loading") or current == "loading"):
@@ -1337,7 +1326,7 @@ class ClisApp(App):
 
                 occupancy = format_occupancy(int(packed), int(window))
             if occupancy and occupancy not in (event.content or ""):
-                self.query_one("#status", StatusBar).update_status(
+                self._prompt_status().update_status(
                     state=f"{event.content} · {occupancy}" if event.content else str(occupancy)
                 )
             return
@@ -1348,11 +1337,11 @@ class ClisApp(App):
             window = event.meta.get("window")
             occupancy = event.meta.get("occupancy")
             if occupancy:
-                self.query_one("#status", StatusBar).update_status(state=str(occupancy))
+                self._prompt_status().update_status(state=str(occupancy))
             elif packed is not None and window:
                 from clis.agent.prefill_progress import format_occupancy
 
-                self.query_one("#status", StatusBar).update_status(
+                self._prompt_status().update_status(
                     state=format_occupancy(int(packed), int(window))
                 )
             return
@@ -1386,9 +1375,7 @@ class ClisApp(App):
                 str(event.meta.get("tool") or "tool"),
                 shown,
             )
-            self.query_one("#status", StatusBar).update_status(
-                state=f"tool {event.meta.get('tool') or 'tool'}"
-            )
+            self._prompt_status().update_status(state=f"tool {event.meta.get('tool') or 'tool'}")
         elif event.type == "tool_result":
             messages.finish_tool(event.content, bool(event.meta.get("success", True)))
             if event.meta.get("tool") == "todo_write":
@@ -1397,7 +1384,7 @@ class ClisApp(App):
             messages.finish_stream("assistant", event.content)
             timing = event.meta.get("timing")
             if timing:
-                self.query_one("#status", StatusBar).update_status(timing=str(timing))
+                self._prompt_status().update_status(timing=str(timing))
         elif event.type == "error":
             messages.add_message("error", event.content)
         elif event.type == "cancelled":
@@ -1419,7 +1406,7 @@ class ClisApp(App):
 
     def _show_load_status(self, text: str) -> None:
         self._runtime_loading = True
-        status = self.query_one("#status", StatusBar)
+        status = self._prompt_status()
         phrase = text or "loading"
         if self._turn_active:
             current = status._state or ""
@@ -1433,9 +1420,9 @@ class ClisApp(App):
         if self._turn_active:
             return
         if ok:
-            self.query_one("#status", StatusBar).update_status(state="idle")
+            self._prompt_status().update_status(state="idle")
             return
-        self.query_one("#status", StatusBar).update_status(state="load failed")
+        self._prompt_status().update_status(state="load failed")
         if message:
             self.query_one("#messages", MessageList).add_message("error", message)
 
@@ -1466,7 +1453,7 @@ class ClisApp(App):
         self._turn_active = False
         if self._runtime_loading:
             return
-        self.query_one("#status", StatusBar).update_status(state="idle")
+        self._prompt_status().update_status(state="idle")
         # Refresh tags in case cwd/branch changed during the turn
         self._refresh_prompt_tags()
         composer = self.query_one("#composer", Composer)
