@@ -4,7 +4,7 @@ Local coding agent for Ollama, Strata, Unsloth, and llama.cpp.
 
 [![Python Version](https://img.shields.io/badge/python-3.8%2B-blue)](https://www.python.org/downloads/)
 [![License](https://img.shields.io/badge/license-Apache%202.0-green)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.2.14-orange)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.2.15-orange)](CHANGELOG.md)
 
 CLIS runs against a local LLM on this machine: Ollama, Strata, Unsloth, or llama.cpp.
 
@@ -64,7 +64,7 @@ clis -p "find TODOs in Python files"
 
 ### TUI
 
-The composer stays on the agent. On open, CLIS is drawn one letter at a time, then the version. Runtime load starts as soon as the config is read, so it overlaps TUI startup. If the local runtime is still loading, the status bar shows that progress. After Enter, the status bar names the current wait: starting, loading the runtime, preparing runtime, packing, reading, thinking, writing, or the tool name. A spinner and elapsed seconds stay on that line while the wait continues. The same wait phrase also appears after the file path above the composer. Drag across the transcript to select text, then copy with Cmd+C or Ctrl+C. On macOS the Dock shows a CLIS mark while the TUI is open. Type `/` to replace the composer with the command selector. Command results stay in the selector. The transcript only shows the conversation. The composer line starts with ❯, and an empty composer reads ❯ / for commands. A sent user message keeps a ❯ marker on a filled bar, so it stays separate from the assistant reply. Returning from another window or tab keeps keys on the composer, or on the selector when it is open. The background is transparent and defaults to `textual-ansi`, so it follows the terminal appearance.
+The composer stays on the agent. On open, CLIS is drawn one letter at a time, then the version. Runtime load starts as soon as the config is read, so it overlaps TUI startup. If the local runtime is still loading, the line above the composer shows that progress. After Enter, that line names the current wait after the file path: starting, loading the runtime, preparing runtime, packing, reading, thinking, writing, or the tool name. A spinner and elapsed seconds stay there while the wait continues. Drag across the transcript to select text, then copy with Cmd+C or Ctrl+C. On macOS the Dock shows a CLIS mark while the TUI is open. Type `/` to replace the composer with the command selector. Command results stay in the selector. The transcript only shows the conversation. The composer line starts with ❯, and an empty composer reads ❯ / for commands. A sent user message keeps a ❯ marker on a filled bar, so it stays separate from the assistant reply. Returning from another window or tab keeps keys on the composer, or on the selector when it is open. The background is transparent and defaults to `textual-ansi`, so it follows the terminal appearance.
 
 | Action | How |
 |--------|-----|
@@ -85,7 +85,7 @@ The composer stays on the agent. On open, CLIS is drawn one letter at a time, th
 | Quit | Ctrl+D, or Ctrl+C again when the draft is empty. `/exit` |
 | Hide thinking | Ctrl+T toggles `model.hide_thinking` |
 | Thinking level | Shift+Tab cycles off / low / medium / high |
-| Scroll the transcript | PageUp / PageDown |
+| Scroll the transcript | PageUp / PageDown. While a reply is writing, scrolling up holds that place. Scroll back to the bottom to follow again |
 | Theme | Alt+T cycles `textual-ansi` / dark / light |
 
 Slash commands:
@@ -109,7 +109,7 @@ Slash commands:
 | `/doctor`, `/version`, `/help` | Health check, version, command list |
 | `/exit` | Quit |
 
-Choosing `/model` or `/runtime` refreshes that list while the selector stays open. `/model` reads the current runtime's own model list. A failed refresh keeps the previous list. `/model`, `/context`, `/kv`, and `/port` ask whether to relaunch when the runtime is Strata, Unsloth, or llama.cpp. A finished setting updates the status bar. `/help`, `/version`, `/session`, `/doctor`, `/config list`, and runtime actions show their text in the selector until Esc.
+Choosing `/model` or `/runtime` refreshes that list while the selector stays open. `/model` reads the current runtime's own model list. A failed refresh keeps the previous list. `/model`, `/context`, `/kv`, and `/port` ask whether to relaunch when the runtime is Strata, Unsloth, or llama.cpp. A finished setting updates the line above the composer. `/help`, `/version`, `/session`, `/doctor`, `/config list`, and runtime actions show their text in the selector until Esc.
 
 `/tree` marks the current path. Choosing a user message puts that text back in the composer, and the next send starts a new branch. Choosing an assistant message or a tool result continues from that point. The other branch stays in the session file.
 
@@ -196,7 +196,7 @@ model:
     desired_window: 262144
 ```
 
-Long sessions compact older history: tool output is shortened first, and older turns can be summarized when that is still over the window. The status bar shows runtime load, prompt-read progress, packed occupancy, and a short note when history is compacted. `clis -p` starts that load immediately and prints the same progress on stderr. Stdout gets the final answer. The turn keeps running until the session is saved. When a tool call starts, the wait status leaves reading. Relative tool paths resolve against the session directory. Ollama, Strata, Unsloth, and llama.cpp all use this early load. Ollama also loads the configured model before the first message. `/compact` runs that packing immediately. Context estimates use the running model's tokenizer when that tokenizer can be read, and the character estimate otherwise. `grep`, `list_files`, `read_file`, `edit_file`, `search_replace`, and that packing use the `clis_native` extension when it is installed. Repeated listings in one process reuse the last walk until a directory changes. Definition and reference searches skip the same hidden and gitignored paths. `CLIS_NATIVE=0` keeps the Python path. `clis doctor` prints which one is active.
+Long sessions compact older history: tool output is shortened first, and older turns can be summarized when that is still over the window. The line above the composer shows runtime load, prompt-read progress, packed occupancy, and a short note when history is compacted. `clis -p` starts that load immediately and prints the same progress on stderr. Stdout gets the final answer. The turn keeps running until the session is saved. When a tool call starts, the wait status leaves reading. Relative tool paths resolve against the session directory. Ollama, Strata, Unsloth, and llama.cpp all use this early load. Ollama also loads the configured model before the first message. `/compact` runs that packing immediately. Context estimates use the running model's tokenizer when that tokenizer can be read, and the character estimate otherwise. `grep`, `list_files`, `read_file`, `edit_file`, `search_replace`, and that packing use the `clis_native` extension when it is installed. Repeated listings in one process reuse the last walk until a directory changes. Definition and reference searches skip the same hidden and gitignored paths. `CLIS_NATIVE=0` keeps the Python path. `clis doctor` prints which one is active.
 
 `clis --debug` or `CLIS_TIMING=1` prints startup time and per-turn pack, model, and tool time.
 
