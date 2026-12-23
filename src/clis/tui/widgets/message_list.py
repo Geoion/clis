@@ -68,6 +68,7 @@ class MessageList(VerticalScroll):
         self._sel_start: Optional[Tuple[int, int]] = None
         self._sel_end: Optional[Tuple[int, int]] = None
         self._selecting = False
+        self._follow_end = True
 
     DEFAULT_CSS = """
     MessageList {
@@ -159,7 +160,7 @@ class MessageList(VerticalScroll):
                 success=bool(info.get("success", True)),
             )
             self.mount(card)
-            self.scroll_end(animate=False)
+            self.scroll_if_following()
             return
         css = classes or f"msg-{role}"
         limit = 16000
@@ -171,7 +172,9 @@ class MessageList(VerticalScroll):
         else:
             widget = Static(display, classes=css, markup=False)
         self.mount(widget)
-        self.scroll_end(animate=False)
+        if role == "user":
+            self._follow_end = True
+        self.scroll_if_following()
 
     def append_stream(self, role: str, chunk: str) -> None:
         """Add tokens to the open thinking or assistant row, starting one if needed."""
@@ -191,7 +194,7 @@ class MessageList(VerticalScroll):
         else:
             self._stream_row.body += chunk
             self._stream_row.refresh(layout=True)
-        self.scroll_end(animate=False)
+        self.scroll_if_following()
 
     def close_stream(self) -> None:
         """Stop appending. The row that was written stays on screen."""
@@ -223,7 +226,7 @@ class MessageList(VerticalScroll):
                 row.body = final
             row.seal()
             self.close_stream()
-            self.scroll_end(animate=False)
+            self.scroll_if_following()
             return
         self.seal_stream()
         if content and content.strip() != thought.strip():
@@ -233,7 +236,7 @@ class MessageList(VerticalScroll):
         """Open a pending tool card. finish_tool settles the oldest one."""
         card = ToolCard(name, args or {}, pending=True)
         self.mount(card)
-        self.scroll_end(animate=False)
+        self.scroll_if_following()
         return card
 
     def finish_tool(self, output: str, success: bool = True) -> None:
@@ -241,24 +244,24 @@ class MessageList(VerticalScroll):
         for child in self.children:
             if isinstance(child, ToolCard) and child.pending:
                 child.finish(output, success)
-                self.scroll_end(animate=False)
+                self.scroll_if_following()
                 return
         card = ToolCard("tool", {}, output=output, pending=False, success=success)
         self.mount(card)
-        self.scroll_end(animate=False)
+        self.scroll_if_following()
 
     def add_shell_pending(self, command: str, artifact: int) -> ShellCard:
         """Mount an Oh My Pi–style pending shell card; returns the widget for updates."""
         card = ShellCard.pending_card(command, artifact=artifact)
         self.mount(card)
-        self.scroll_end(animate=False)
+        self.scroll_if_following()
         return card
 
     def add_shell_result(self, result: "ShellResult", artifact: int) -> ShellCard:
         """Mount a finished shell card."""
         card = ShellCard.from_result(result, artifact=artifact)
         self.mount(card)
-        self.scroll_end(animate=False)
+        self.scroll_if_following()
         return card
 
     def shell_cards(self) -> List[ShellCard]:
@@ -290,6 +293,31 @@ class MessageList(VerticalScroll):
         """Remove all message widgets (including welcome)."""
         for child in list(self.children):
             child.remove()
+        self._follow_end = True
+
+    def watch_scroll_y(self, old_value: float, new_value: float) -> None:
+        """Stop following the live end when the user scrolls up."""
+        super().watch_scroll_y(old_value, new_value)
+        if new_value < old_value:
+            self._follow_end = False
+        elif self._at_scroll_end():
+            self._follow_end = True
+
+    def _at_scroll_end(self) -> bool:
+        if not self.size:
+            return True
+        return self.scroll_y >= max(0, self.max_scroll_y - 1)
+
+    def scroll_if_following(self) -> None:
+        """Keep the latest line visible only while the view is pinned to the end."""
+        if not self._follow_end:
+            return
+
+        def _scroll() -> None:
+            if self._follow_end:
+                self.scroll_end(animate=False, immediate=True)
+
+        self.call_after_refresh(_scroll)
 
     def show_welcome(self) -> None:
         """Re-mount the welcome block."""
