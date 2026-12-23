@@ -23,18 +23,18 @@ def show_config() -> None:
 
     console = Console()
     config_manager = ConfigManager()
-    
+
     # Load all configs
     try:
         llm_config = config_manager.load_llm_config()
         safety_config = config_manager.load_safety_config()
-        
+
         # LLM Configuration
         console.print("\n[bold cyan]🤖 LLM Configuration[/bold cyan]")
         llm_table = Table(show_header=True, header_style="bold magenta")
         llm_table.add_column("Key", style="cyan")
         llm_table.add_column("Value", style="green")
-        
+
         from clis.config.profiles import thinking_level_label
 
         llm_table.add_row("Provider", llm_config.provider)
@@ -47,22 +47,22 @@ def show_config() -> None:
         llm_table.add_row("Temperature", str(llm_config.model.temperature))
         llm_table.add_row("Max Tokens", str(llm_config.model.max_tokens))
         llm_table.add_row("Context Window", str(llm_config.model.context.window_size))
-        
+
         console.print(llm_table)
-        
+
         # Safety Configuration
         console.print("\n[bold cyan]🛡️  Safety Configuration[/bold cyan]")
         safety_table = Table(show_header=True, header_style="bold magenta")
         safety_table.add_column("Key", style="cyan")
         safety_table.add_column("Value", style="green")
-        
+
         safety_table.add_row("Blacklist Enabled", str(safety_config.blacklist.enabled))
         safety_table.add_row("Dry Run", str(safety_config.dry_run.enabled))
         safety_table.add_row("Risk Scoring", str(safety_config.risk.enabled))
         safety_table.add_row("Max Iterations", str(safety_config.agent.max_iterations))
-        
+
         console.print(safety_table)
-        
+
     except Exception as e:
         console.print(f"[red]Error loading configuration: {e}[/red]")
 
@@ -88,7 +88,7 @@ def list_config() -> None:
 @click.argument("key")
 def get_config(key: str) -> None:
     """Get a configuration value
-    
+
     Examples:
         clis config get llm.provider
         clis config get safety.max_iterations
@@ -112,7 +112,9 @@ def get_config(key: str) -> None:
 @config_cli.command(name="set")
 @click.argument("key")
 @click.argument("value")
-@click.option("--restart", is_flag=True, help="Relaunch Strata or Unsloth when the setting is launch-scoped")
+@click.option(
+    "--restart", is_flag=True, help="Relaunch Strata or Unsloth when the setting is launch-scoped"
+)
 def set_config(key: str, value: str, restart: bool) -> None:
     """Set a configuration value and write ~/.clis/config.
 
@@ -131,6 +133,11 @@ def set_config(key: str, value: str, restart: bool) -> None:
         "runtime.context": "context",
         "runtime.model": "model",
         "runtime.kv": "kv",
+        "runtime.load_mode": "load-mode",
+        "runtime.cache_type_k": "cache-k",
+        "runtime.cache_type_v": "cache-v",
+        "runtime.ple": "ple",
+        "runtime.mtp": "mtp",
         "runtime.port": "port",
         "model.name": "model",
         "model.context.desired_window": "context",
@@ -175,9 +182,9 @@ def reset_config(confirm: bool) -> None:
         if not click.confirm("Are you sure you want to reset all configuration?"):
             click.echo("Cancelled.")
             return
-    
+
     config_manager = ConfigManager()
-    
+
     try:
         # Recreate default configs
         config_manager.initialize()
@@ -190,10 +197,10 @@ def reset_config(confirm: bool) -> None:
 def show_config_path() -> None:
     """Show configuration directory path"""
     from clis.utils.platform import get_clis_dir
-    
+
     config_dir = get_clis_dir() / "config"
     click.echo(f"Configuration directory: {config_dir}")
-    
+
     # List config files
     if config_dir.exists():
         click.echo("\nConfig files:")
