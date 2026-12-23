@@ -183,7 +183,12 @@ def test_help_lists_commands():
 
 def test_search_commands():
     all_cmds = search_commands("")
-    assert any(c.name == "model" for c in all_cmds)
+    names = [c.name for c in all_cmds]
+    assert "model" in names
+    assert "doctor" in names
+    assert "version" in names
+    assert "exit" in names
+    assert "load-mode" in names
     matches = search_commands("mod")
     assert matches and matches[0].name == "model"
 
