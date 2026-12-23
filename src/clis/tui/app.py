@@ -128,6 +128,8 @@ class ClisApp(App):
         self._probe_gen = 0
         self._slash_static_sent = False
         self._runtime_loading = False
+        # TUI /doctor memory section. Session-only; not written to llm.yaml.
+        self._doctor_show_memory = True
 
     def _apply_runtime_command(self, name: str, arg: str) -> str:
         """Persist a runtime setting and optionally relaunch. Returns user-facing text."""
@@ -474,6 +476,11 @@ class ClisApp(App):
         ctx.provider = cfg.provider or ""
         ctx.model = cfg.model.name or ""
         ctx.kv = cfg.runtime.kv or ""
+        ctx.load_mode = cfg.runtime.load_mode or ""
+        ctx.cache_k = cfg.runtime.cache_type_k or ""
+        ctx.cache_v = cfg.runtime.cache_type_v or ""
+        ctx.ple = cfg.runtime.ple or ""
+        ctx.mtp = cfg.runtime.mtp or ""
         try:
             ctx.context = format_context_size(desired_context_token(cfg))
         except Exception:
@@ -488,6 +495,7 @@ class ClisApp(App):
                 ctx.port = str(parsed.port)
         ctx.tree = self._tree_catalog()
         ctx.permission_mode = self.session.permission_mode or "default"
+        ctx.doctor_memory = "on" if self._doctor_show_memory else "off"
         return ctx
 
     def _tree_catalog(self) -> tuple:
@@ -945,6 +953,15 @@ class ClisApp(App):
             return f"Set permission_mode = {value}"
         if key in ("context", "kv", "port"):
             return self._apply_runtime_command(key, suffix)
+        resource_keys = {
+            "load_mode": "load-mode",
+            "cache_k": "cache-k",
+            "cache_v": "cache-v",
+            "ple": "ple",
+            "mtp": "mtp",
+        }
+        if key in resource_keys:
+            return self._apply_runtime_command(resource_keys[key], suffix)
         return f"Unknown setting: {key}"
 
     def _needs_selector(self, name: str, arg: str) -> Optional[str]:
@@ -952,12 +969,33 @@ class ClisApp(App):
         token = arg.strip()
         if name == "plan" and not arg.strip():
             return "/plan "
-        if name in ("effort", "thinking", "model", "runtime", "context", "kv", "port", "resume"):
+        if name in (
+            "effort",
+            "thinking",
+            "model",
+            "runtime",
+            "context",
+            "kv",
+            "load-mode",
+            "cache-k",
+            "cache-v",
+            "ple",
+            "mtp",
+            "port",
+            "resume",
+        ):
             if not token:
                 return f"/{name} "
             return None
         if name == "apply" and not token:
             return "/apply "
+        if name == "doctor":
+            parts = token.split()
+            if not parts:
+                return "/doctor "
+            if parts[0] == "memory" and len(parts) < 2:
+                return "/doctor memory "
+            return None
         if name == "tree":
             return "/tree "
         if name == "settings":
@@ -1090,12 +1128,7 @@ class ClisApp(App):
             self._show_selector_view("/version", f"CLIS {CLIS_VERSION}")
             return
         if key == "doctor":
-            self._show_selector_view(
-                "/doctor",
-                "Run `clis doctor` in a normal terminal for full checks.\n"
-                f"Config present: {self.config_manager.config_exists()}\n"
-                f"Model: {self._model_name}",
-            )
+            self._show_selector_view("/doctor", self._doctor_command(arg))
             return
         if key == "session":
             self._show_selector_view(
@@ -1186,13 +1219,48 @@ class ClisApp(App):
                     config_manager=self.config_manager,
                 )
                 return result.message
-        if key in ("model", "runtime", "context", "kv", "port", "apply"):
+        if key in (
+            "model",
+            "runtime",
+            "context",
+            "kv",
+            "load-mode",
+            "cache-k",
+            "cache-v",
+            "ple",
+            "mtp",
+            "port",
+            "apply",
+        ):
             return self._apply_runtime_command(key, arg)
         if key == "config":
             return self._config_command(arg)
         if key == "settings":
             return self._settings_command(arg)
         return f"Unknown command: /{key}"
+
+    def _doctor_command(self, arg: str) -> str:
+        """Toggle or print the observe-only runtime memory report."""
+        parts = arg.split()
+        if parts[:1] == ["memory"]:
+            value = parts[1].lower() if len(parts) > 1 else ""
+            if value not in ("on", "off"):
+                return "Use /doctor memory on or /doctor memory off"
+            self._doctor_show_memory = value == "on"
+        try:
+            config = self.config_manager.load_llm_config()
+        except Exception:
+            config = None
+        from clis.agent.runtime_memory import format_memory_report
+
+        header = (
+            f"Config present: {self.config_manager.config_exists()}\n"
+            f"Model: {self._model_name}\n"
+        )
+        return header + format_memory_report(
+            config=config,
+            include_memory=self._doctor_show_memory,
+        )
 
     def _show_selector_view(self, title: str, body: str) -> None:
         selector = self._selector()
