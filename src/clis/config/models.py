@@ -55,22 +55,22 @@ class APIConfig(BaseModel):
 
 class ContextConfig(BaseModel):
     """Context window configuration for intelligent file chunking."""
-    
+
     # Context window size in tokens (model-specific)
     window_size: int = Field(default=64000, description="Model context window size in tokens")
-    
+
     # File chunking settings
-    auto_chunk: bool = Field(default=True, description="Enable automatic file chunking based on context window")
+    auto_chunk: bool = Field(
+        default=True, description="Enable automatic file chunking based on context window"
+    )
     chunk_threshold: int = Field(
-        default=0, 
-        description="Manual chunk threshold in tokens (0 = auto based on window_size)"
+        default=0, description="Manual chunk threshold in tokens (0 = auto based on window_size)"
     )
     chunk_overlap: int = Field(default=200, description="Overlap between chunks in lines")
-    
+
     # Reserved tokens for system prompt and response
     reserved_tokens: int = Field(
-        default=4000, 
-        description="Tokens reserved for system prompt and model response"
+        default=4000, description="Tokens reserved for system prompt and model response"
     )
     # 0 means "unset": local runtimes fall back to window_size until /runtime or /context.
     desired_window: int = Field(
@@ -81,15 +81,13 @@ class ContextConfig(BaseModel):
         default=None,
         description="Context window last reported by the local runtime",
     )
-    
+
     @property
     def effective_threshold(self) -> int:
         """Quality cap for one file block, never a fraction of the whole window."""
         from clis.config.context_budget import file_chunk_threshold
 
-        return file_chunk_threshold(
-            self.window_size, self.reserved_tokens, self.chunk_threshold
-        )
+        return file_chunk_threshold(self.window_size, self.reserved_tokens, self.chunk_threshold)
 
 
 class ModelConfig(BaseModel):
@@ -111,7 +109,9 @@ class ModelConfig(BaseModel):
         default=False,
         description="Hide thinking text in the transcript. The model still thinks",
     )
-    context: ContextConfig = Field(default_factory=ContextConfig, description="Context window settings")
+    context: ContextConfig = Field(
+        default_factory=ContextConfig, description="Context window settings"
+    )
 
 
 class RuntimeLaunchConfig(BaseModel):
@@ -123,19 +123,32 @@ class RuntimeLaunchConfig(BaseModel):
 
     family: Optional[str] = Field(default=None, description="strata launch --family")
     model: Optional[str] = Field(default=None, description="Runtime model id or path")
-    context: Optional[str] = Field(
-        default=None, description="strata launch --context, e.g. 256k"
-    )
+    context: Optional[str] = Field(default=None, description="strata launch --context, e.g. 256k")
     kv: Optional[str] = Field(default=None, description="strata launch --kv")
     port: Optional[int] = Field(default=None, description="Server port")
-    ctx_size: Optional[int] = Field(
-        default=None, description="Launch --ctx-size in tokens"
-    )
+    ctx_size: Optional[int] = Field(default=None, description="Launch --ctx-size in tokens")
     extra: List[str] = Field(
         default_factory=list,
         description="Extra CLI args forwarded unchanged (Unsloth cache/MTP flags)",
     )
     keep_alive: str = Field(default="30m", description="Ollama keep_alive")
+    load_mode: Optional[str] = Field(
+        default=None, description="llama.cpp/Unsloth --load-mode, unset keeps the runtime default"
+    )
+    cache_type_k: Optional[str] = Field(
+        default=None,
+        description="llama.cpp/Unsloth --cache-type-k, unset keeps the runtime default",
+    )
+    cache_type_v: Optional[str] = Field(
+        default=None,
+        description="llama.cpp/Unsloth --cache-type-v, unset keeps the runtime default",
+    )
+    ple: Optional[str] = Field(
+        default=None, description="strata launch --ple, unset keeps the runtime default"
+    )
+    mtp: Optional[str] = Field(
+        default=None, description="strata launch --mtp, unset keeps the runtime default"
+    )
 
 
 class RetryConfig(BaseModel):
@@ -167,7 +180,7 @@ class LLMConfig(BaseModel):
         default_factory=RuntimeLaunchConfig,
         description="Launch flags stored with the runtime CLI's own names",
     )
-    
+
     def get_chunk_threshold(self) -> int:
         """Get the effective chunk threshold for file reading."""
         return self.model.context.effective_threshold
@@ -224,20 +237,13 @@ class RiskActionsConfig(BaseModel):
 
 class AutoApproveConfig(BaseModel):
     """Auto-approve configuration based on risk level."""
-    
+
     enabled: bool = Field(default=False, description="Enable auto-approve")
     max_risk_level: Literal["low", "medium", "high"] = Field(
-        default="low", 
-        description="Maximum risk level to auto-approve (low/medium/high)"
+        default="low", description="Maximum risk level to auto-approve (low/medium/high)"
     )
-    readonly_only: bool = Field(
-        default=True, 
-        description="Only auto-approve read-only operations"
-    )
-    record_decisions: bool = Field(
-        default=True,
-        description="Record all auto-approve decisions"
-    )
+    readonly_only: bool = Field(default=True, description="Only auto-approve read-only operations")
+    record_decisions: bool = Field(default=True, description="Record all auto-approve decisions")
 
 
 class RiskConfig(BaseModel):
@@ -257,8 +263,7 @@ class ConfirmationConfig(BaseModel):
     )
     show_risk_score: bool = Field(default=True, description="Show risk score in confirmation")
     record_rejections: bool = Field(
-        default=True,
-        description="Record rejected operations in context"
+        default=True, description="Record rejected operations in context"
     )
 
 
@@ -273,21 +278,16 @@ class LoggingConfig(BaseModel):
 
 class ContextManagementConfig(BaseModel):
     """Context management configuration for intelligent history compression."""
-    
+
     enabled: bool = Field(default=True, description="Enable intelligent context management")
     max_observations: int = Field(default=10, description="Maximum observations to keep")
     compression_threshold: int = Field(
-        default=5,
-        description="Compress observations when count exceeds this"
+        default=5, description="Compress observations when count exceeds this"
     )
     keep_critical: bool = Field(
-        default=True,
-        description="Always keep critical observations (errors, rejections)"
+        default=True, description="Always keep critical observations (errors, rejections)"
     )
-    keep_recent: int = Field(
-        default=3,
-        description="Always keep N most recent observations"
-    )
+    keep_recent: int = Field(default=3, description="Always keep N most recent observations")
 
 
 class AgentConfig(BaseModel):
@@ -297,6 +297,7 @@ class AgentConfig(BaseModel):
         default=12,
         description="Maximum tool iterations for one local turn",
     )
+
 
 class SafetyConfig(BaseModel):
     """Safety configuration (safety.yaml)."""
@@ -310,4 +311,3 @@ class SafetyConfig(BaseModel):
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
     context_management: ContextManagementConfig = Field(default_factory=ContextManagementConfig)
     agent: AgentConfig = Field(default_factory=AgentConfig)
-
