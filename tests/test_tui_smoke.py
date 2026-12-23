@@ -9,7 +9,7 @@ from clis.tui.app import ClisApp
 from clis.tui.commands import list_help, search_commands, search_slash
 from clis.tui.widgets.composer import Composer
 from clis.tui.widgets.prompt_tags import collect_context_tags
-from clis.tui.widgets.status_bar import StatusBar
+from clis.tui.widgets.prompt_tags import PromptTags
 from clis.tui.splash import WELCOME_STEPS, welcome_plain
 from clis.tui.widgets.transcript import render_tool_text
 
@@ -21,23 +21,27 @@ def test_clis_app_constructs():
     assert app.agent is not None
 
 
-def _screen_line(app: ClisApp, index: int = 0) -> str:
+def _screen_text(app: ClisApp) -> str:
     strips = list(app.screen._compositor.render_strips())
-    return strips[index].text
+    return "\n".join(strip.text for strip in strips)
 
 
-def test_status_bar_update():
-    bar = StatusBar()
-    bar.update_status(model="test-model", session_id="abc", cwd="/tmp", state="idle")
-    rendered = str(bar.renderable)
-    assert bar._model == "test-model"
-    assert bar._state == "idle"
+def _prompt_text(app: ClisApp) -> str:
+    return str(app.query_one("#prompt-tags-row").renderable)
+
+
+def test_prompt_tags_update():
+    tags = PromptTags()
+    tags.update_status(model="test-model", session_id="abc", cwd="/tmp", state="idle")
+    rendered = tags._row_markup
+    assert tags._model == "test-model"
+    assert tags._state == "idle"
     assert "session:" not in rendered
     assert "CLIS" not in rendered
     assert "test-model" in rendered
 
 
-def test_status_bar_paints_on_screen(tmp_path):
+def test_prompt_tags_paint_on_screen(tmp_path):
     from clis.config import ConfigManager
     from clis.session.models import Session
 
@@ -46,45 +50,48 @@ def test_status_bar_paints_on_screen(tmp_path):
         app = ClisApp(session=session, config_manager=ConfigManager(tmp_path))
         async with app.run_test(size=(80, 24)) as pilot:
             await pilot.pause()
-            status = app.query_one("#status", StatusBar)
-            assert status.size.height >= 1
-            top = _screen_line(app)
-            assert "idle" in top
-            assert status._model in top
+            assert not app.query("#status")
+            tags = app.query_one("#prompt-tags", PromptTags)
+            prompt = _prompt_text(app)
+            assert tags._model in prompt
+            assert tags._model in _screen_text(app)
+            top = list(app.screen._compositor.render_strips())[0].text
+            assert "idle" not in top
 
     asyncio.run(_t())
 
 
-def test_status_bar_keeps_turn_timing():
-    bar = StatusBar()
-    bar.update_status(state="idle", timing="model 1.00s · tools 0.20s · pack 0.01s")
-    assert bar._timing.startswith("model 1.00s")
-    assert "tools 0.20s" in str(bar.renderable)
+def test_prompt_tags_keep_turn_timing():
+    tags = PromptTags()
+    tags.refresh_tags(cwd="/tmp", model="test-model")
+    tags.update_status(state="idle", timing="model 1.00s · tools 0.20s · pack 0.01s")
+    assert tags._timing.startswith("model 1.00s")
+    assert "tools 0.20s" in tags._row_markup
 
 
-def test_status_bar_spins_while_waiting():
-    bar = StatusBar()
-    bar.update_status(model="test-model", cwd="/tmp", state="reading ~12k · 3s")
-    rendered = str(bar.renderable)
+def test_prompt_tags_spin_while_waiting():
+    tags = PromptTags()
+    tags.update_status(model="test-model", cwd="/tmp", state="reading ~12k · 3s")
+    rendered = tags._row_markup
     assert "reading ~12k · 3s" in rendered
     assert any(frame in rendered for frame in ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"))
-    bar.update_status(state="idle")
-    idle = str(bar.renderable)
-    assert "idle" in idle
+    tags.update_status(state="idle")
+    idle = tags._row_markup
+    assert "idle" not in idle
     assert "⠋" not in idle
 
 
-def test_status_bar_shows_wait_elapsed():
+def test_prompt_tags_show_wait_elapsed():
     import time
 
-    bar = StatusBar()
-    bar.update_status(model="test-model", cwd="/tmp", state="preparing runtime")
-    bar._phase_started = time.monotonic() - 4
-    bar._paint()
-    rendered = str(bar.renderable)
+    tags = PromptTags()
+    tags.update_status(model="test-model", cwd="/tmp", state="preparing runtime")
+    tags._phase_started = time.monotonic() - 4
+    tags._render_row()
+    rendered = tags._row_markup
     assert "preparing runtime · 4s" in rendered
-    bar.update_status(state="reading ~12k · 3s")
-    kept = str(bar.renderable)
+    tags.update_status(state="reading ~12k · 3s")
+    kept = tags._row_markup
     assert "reading ~12k · 3s" in kept
     assert "reading ~12k · 3s ·" not in kept
 
@@ -97,7 +104,7 @@ def test_enter_keeps_runtime_load_status(tmp_path):
         app = ClisApp(config_manager=ConfigManager(tmp_path))
         app.run_agent_turn = lambda text: None
         async with app.run_test() as pilot:
-            status = app.query_one("#status", StatusBar)
+            status = app.query_one("#prompt-tags", PromptTags)
             app._runtime_loading = True
             status.update_status(state="loading ollama · loading model · 4s")
             app._start_turn("hello")
@@ -121,12 +128,11 @@ def test_enter_shows_starting_status(tmp_path):
         async with app.run_test() as pilot:
             app._start_turn("hello")
             await pilot.pause()
-            status = app.query_one("#status", StatusBar)
+            status = app.query_one("#prompt-tags", PromptTags)
             assert status._state == "starting"
-            assert "starting" in str(status.renderable)
-            assert "starting" in _screen_line(app)
-            prompt = str(app.query_one("#prompt-tags-row").renderable)
+            prompt = _prompt_text(app)
             assert "starting" in prompt
+            assert "starting" in _screen_text(app)
             cwd = app.session.cwd or ""
             path_hint = cwd.rstrip("/").rsplit("/", 1)[-1] if cwd else ""
             if path_hint:
@@ -136,7 +142,7 @@ def test_enter_shows_starting_status(tmp_path):
     asyncio.run(_t())
 
 
-def test_status_bar_keeps_wait_state_on_narrow_screen(tmp_path):
+def test_prompt_tags_keep_wait_state_on_narrow_screen(tmp_path):
     from clis.config import ConfigManager
     from clis.session.models import Session
 
@@ -145,19 +151,17 @@ def test_status_bar_keeps_wait_state_on_narrow_screen(tmp_path):
         app = ClisApp(session=session, config_manager=ConfigManager(tmp_path))
         async with app.run_test(size=(80, 24)) as pilot:
             await pilot.pause()
-            status = app.query_one("#status", StatusBar)
+            status = app.query_one("#prompt-tags", PromptTags)
             status.update_status(
                 model="qwen4-35b-a3b-ultra",
                 cwd="/Users/eskiyin/Projects/clis",
                 state="reading ~1.5k · 1.5k / 256k",
             )
             await pilot.pause()
-            top = _screen_line(app)
-            assert "reading ~1.5k" in top
-            assert status.size.height >= 1
-            prompt = str(app.query_one("#prompt-tags-row").renderable)
+            prompt = _prompt_text(app)
             assert "reading ~1.5k" in prompt
             assert prompt.find("clis") < prompt.find("reading ~1.5k")
+            assert "reading ~1.5k" in _screen_text(app)
 
     asyncio.run(_t())
 
@@ -1083,5 +1087,41 @@ def test_sent_user_message_uses_filled_bar(tmp_path):
                 7,
                 8,
             )
+
+    asyncio.run(_t())
+
+
+def test_stream_follows_only_while_pinned_to_bottom(tmp_path):
+    from clis.config import ConfigManager
+    from clis.tui.widgets.message_list import MessageList
+
+    async def _t():
+        app = ClisApp(config_manager=ConfigManager(tmp_path))
+        async with app.run_test(size=(80, 24)) as pilot:
+            messages = app.query_one("#messages", MessageList)
+            for index in range(30):
+                messages.add_message("assistant", f"earlier line {index}\n" * 3)
+            await pilot.pause()
+            assert messages.max_scroll_y > 0
+            assert messages._follow_end
+            assert messages._at_scroll_end()
+
+            messages.scroll_to(y=0, animate=False, immediate=True)
+            await pilot.pause()
+            held = messages.scroll_y
+            assert held < messages.max_scroll_y
+            assert not messages._follow_end
+
+            messages.append_stream("assistant", "new tokens while reading history")
+            await pilot.pause()
+            assert messages.scroll_y == held
+            assert not messages._at_scroll_end()
+
+            messages.scroll_end(animate=False, immediate=True)
+            await pilot.pause()
+            assert messages._follow_end
+            messages.append_stream("assistant", " more tokens after returning")
+            await pilot.pause()
+            assert messages._at_scroll_end()
 
     asyncio.run(_t())
