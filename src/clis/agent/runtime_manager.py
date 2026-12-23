@@ -262,17 +262,23 @@ def _server_running(config: LLMConfig) -> bool:
 def start_runtime(config: LLMConfig) -> RuntimeResult:
     """Start the configured runtime when its server is not already up."""
     if not is_local_provider(config.provider):
-        return RuntimeResult(message=f"{config.provider} is not a local runtime.", argv=[], ok=False)
+        return RuntimeResult(
+            message=f"{config.provider} is not a local runtime.", argv=[], ok=False
+        )
     if _server_running(config):
         return RuntimeResult(
             message=f"{config.provider} is already running at {config.api.base_url}.",
             argv=[],
             ok=True,
         )
+    env = None
     if config.provider == "ollama":
         if shutil.which("ollama") is None:
             return RuntimeResult(message="ollama is not on PATH.", argv=[], ok=False)
         argv = ["ollama", "serve"]
+        if config.runtime.cache_type_k:
+            env = os.environ.copy()
+            env["OLLAMA_KV_CACHE_TYPE"] = config.runtime.cache_type_k
     elif config.provider == "strata":
         from clis.agent.runtime_ctl import strata_argv
 
@@ -300,7 +306,9 @@ def start_runtime(config: LLMConfig) -> RuntimeResult:
         except ValueError as exc:
             return RuntimeResult(message=str(exc), argv=[], ok=False)
     else:
-        return RuntimeResult(message=f"{config.provider} is not a local runtime.", argv=[], ok=False)
+        return RuntimeResult(
+            message=f"{config.provider} is not a local runtime.", argv=[], ok=False
+        )
 
     try:
         proc = subprocess.Popen(  # noqa: S603
@@ -308,6 +316,7 @@ def start_runtime(config: LLMConfig) -> RuntimeResult:
             start_new_session=True,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            env=env,
         )
     except OSError as exc:
         return RuntimeResult(
@@ -404,7 +413,11 @@ def strata_load_detail() -> str:
         return ""
     for line in reversed(lines[-80:]):
         lowered = line.lower()
-        if lowered.startswith("ready:") or "reading the prompt" in lowered or "answering:" in lowered:
+        if (
+            lowered.startswith("ready:")
+            or "reading the prompt" in lowered
+            or "answering:" in lowered
+        ):
             return ""
         if "done:" in lowered:
             return ""
@@ -594,10 +607,14 @@ def _spawn_strata(config: LLMConfig) -> tuple:
             stderr=subprocess.DEVNULL,
         )
     except OSError as exc:
-        return None, argv, RuntimeResult(
-            message=f"Failed to start strata: {exc}",
-            argv=argv,
-            ok=False,
+        return (
+            None,
+            argv,
+            RuntimeResult(
+                message=f"Failed to start strata: {exc}",
+                argv=argv,
+                ok=False,
+            ),
         )
     return proc, argv, RuntimeResult(message="starting strata", argv=argv, ok=True)
 
@@ -611,7 +628,9 @@ def iter_runtime_ready(
 ) -> Generator[str, None, RuntimeResult]:
     """Yield load phrases until the runtime is ready, then return the result."""
     if not is_local_provider(config.provider):
-        return RuntimeResult(message=f"{config.provider} is not a local runtime.", argv=[], ok=False)
+        return RuntimeResult(
+            message=f"{config.provider} is not a local runtime.", argv=[], ok=False
+        )
     with _LOAD_LOCK:
         started = time.monotonic()
         launched = False
@@ -620,7 +639,9 @@ def iter_runtime_ready(
         last_phrase = ""
         while True:
             if cancelled is not None and cancelled():
-                return RuntimeResult(message="Cancelled while loading the runtime.", argv=argv, ok=False)
+                return RuntimeResult(
+                    message="Cancelled while loading the runtime.", argv=argv, ok=False
+                )
             state = probe_runtime_load(config)
             elapsed = time.monotonic() - started
             if state.ready:
@@ -631,8 +652,11 @@ def iter_runtime_ready(
                     argv=argv,
                     ok=True,
                 )
-            if start and not launched and not state.reachable and not (
-                config.provider == "strata" and strata_is_starting()
+            if (
+                start
+                and not launched
+                and not state.reachable
+                and not (config.provider == "strata" and strata_is_starting())
             ):
                 if config.provider == "strata":
                     launcher, argv, spawned = _spawn_strata(config)
@@ -642,12 +666,7 @@ def iter_runtime_ready(
                 if not spawned.ok:
                     return spawned
                 launched = True
-            if (
-                start
-                and config.provider == "ollama"
-                and state.reachable
-                and not state.ready
-            ):
+            if start and config.provider == "ollama" and state.reachable and not state.ready:
                 start_ollama_warmup(config)
                 warmup_error = ollama_warmup_error()
                 if warmup_error:
@@ -1044,7 +1063,11 @@ def pull_model(config: LLMConfig, name: str, *, echo: bool = True) -> RuntimeRes
         argv = ["ollama", "pull", name]
         proc = subprocess.run(argv, check=False) if echo else _run(argv, timeout=3600)
         return RuntimeResult(
-            message=f"Finished: {' '.join(argv)}" if proc.returncode == 0 else f"{' '.join(argv)} failed.",
+            message=(
+                f"Finished: {' '.join(argv)}"
+                if proc.returncode == 0
+                else f"{' '.join(argv)} failed."
+            ),
             argv=argv,
             ok=proc.returncode == 0,
         )
@@ -1054,7 +1077,11 @@ def pull_model(config: LLMConfig, name: str, *, echo: bool = True) -> RuntimeRes
         argv = ["strata", "install", "--model", name, "--yes"]
         proc = subprocess.run(argv, check=False) if echo else _run(argv, timeout=3600)
         return RuntimeResult(
-            message=f"Finished: {' '.join(argv)}" if proc.returncode == 0 else f"{' '.join(argv)} failed.",
+            message=(
+                f"Finished: {' '.join(argv)}"
+                if proc.returncode == 0
+                else f"{' '.join(argv)} failed."
+            ),
             argv=argv,
             ok=proc.returncode == 0,
         )
@@ -1105,7 +1132,9 @@ def pull_model(config: LLMConfig, name: str, *, echo: bool = True) -> RuntimeRes
         if found:
             _remember_model(config, name)
             return RuntimeResult(message=f"llama.cpp cache now has {name}.", argv=argv, ok=True)
-        return RuntimeResult(message=f"llama.cpp did not finish downloading {name}.", argv=argv, ok=False)
+        return RuntimeResult(
+            message=f"llama.cpp did not finish downloading {name}.", argv=argv, ok=False
+        )
     if config.provider == "unsloth":
         return RuntimeResult(
             message="Unsloth uses the model path in llm.yaml. Set it with /model.",
@@ -1193,9 +1222,7 @@ def format_status(config: Optional[LLMConfig] = None) -> str:
             model = f"; model {current_model}"
         elif item.models:
             model = f"; model {item.models[0]}"
-        lines.append(
-            f"  {item.provider}{mark}: {installed}; {source}; {running}; {version}{model}"
-        )
+        lines.append(f"  {item.provider}{mark}: {installed}; {source}; {running}; {version}{model}")
         if item.models:
             lines.append("    models: " + ", ".join(item.models[:8]))
     return "\n".join(lines)
