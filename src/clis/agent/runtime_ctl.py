@@ -190,6 +190,7 @@ def strata_argv(config: LLMConfig, *, plan: bool = False, restart: bool = False)
         argv.extend(["--kv", config.runtime.kv])
     if config.runtime.port:
         argv.extend(["--port", str(config.runtime.port)])
+    _append_optional_flags(argv, config)
     argv.extend(config.runtime.extra)
     if plan:
         argv.append("--plan")
@@ -214,6 +215,7 @@ def unsloth_argv(config: LLMConfig) -> List[str]:
         "--ctx-size",
         str(desired_context_token(config)),
     ]
+    _append_optional_flags(argv, config)
     argv.extend(config.runtime.extra)
     return argv
 
@@ -250,8 +252,38 @@ def llamacpp_argv(config: LLMConfig) -> List[str]:
     argv.extend(["--jinja", "-ngl", "99"])
     effort = config.model.reasoning_effort or "high"
     argv.extend(["--reasoning", "off" if effort == "none" else "on"])
+    _append_optional_flags(argv, config)
     argv.extend(config.runtime.extra)
     return argv
+
+
+_LOAD_MODES = ("auto", "none", "mmap", "mlock", "mmap+mlock", "dio")
+_CACHE_TYPES = ("f16", "f32", "bf16", "q8_0", "q4_0", "q4_1", "q5_0", "q5_1")
+_PLE_VALUES = ("q4", "q8", "default", "bf16")
+_MTP_VALUES = ("on", "off", "auto")
+_RESOURCE_FIELDS = {
+    "load-mode": "load_mode",
+    "cache-k": "cache_type_k",
+    "cache-v": "cache_type_v",
+    "ple": "ple",
+    "mtp": "mtp",
+}
+
+
+def _append_optional_flags(argv: List[str], config: LLMConfig) -> None:
+    """Add resource flags only when the user set them."""
+    if config.provider in ("llamacpp", "unsloth"):
+        if config.runtime.load_mode:
+            argv.extend(["--load-mode", config.runtime.load_mode])
+        if config.runtime.cache_type_k:
+            argv.extend(["--cache-type-k", config.runtime.cache_type_k])
+        if config.runtime.cache_type_v:
+            argv.extend(["--cache-type-v", config.runtime.cache_type_v])
+    if config.provider == "strata":
+        if config.runtime.ple:
+            argv.extend(["--ple", config.runtime.ple])
+        if config.runtime.mtp:
+            argv.extend(["--mtp", config.runtime.mtp])
 
 
 def launch_argv(config: LLMConfig, *, plan: bool = False, restart: bool = False) -> List[str]:
@@ -295,7 +327,9 @@ def _format_completed(proc: subprocess.CompletedProcess) -> str:
 def apply_launch(config: LLMConfig, restart: bool) -> RuntimeResult:
     """Run the runtime CLI. Strata is planned first. Restart is never implied."""
     if config.provider == "ollama":
-        shown = f"num_ctx={desired_context_token(config)} (next /api/chat request; ollama ps to verify)"
+        shown = (
+            f"num_ctx={desired_context_token(config)} (next /api/chat request; ollama ps to verify)"
+        )
         return RuntimeResult(message=shown, argv=["ollama", "ps"], restarted=False, ok=True)
 
     if config.provider == "strata":
@@ -338,28 +372,29 @@ def apply_launch(config: LLMConfig, restart: bool) -> RuntimeResult:
                 restarted=False,
                 ok=True,
             )
-        try:
-            proc = subprocess.Popen(  # noqa: S603
-                argv,
-                start_new_session=True,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-        except OSError as exc:
+        from clis.agent.runtime_manager import start_runtime, stop_runtime
+
+        stopped = stop_runtime(config.provider)
+        still_running = any(
+            item.provider == config.provider and item.running for item in detect_local_runtimes()
+        )
+        if still_running:
+            reason = stopped.message if not stopped.ok else f"{label} is still listening"
             return RuntimeResult(
-                message=f"Failed to start {label}: {exc}\n{shown}",
+                message=(
+                    f"{label} was not relaunched because the old server is still running.\n"
+                    f"{reason}"
+                ),
                 argv=argv,
                 restarted=False,
                 ok=False,
             )
-        from clis.agent.runtime_manager import record_started_process
-
-        record_started_process(config.provider, proc.pid, argv)
+        started = start_runtime(config)
         return RuntimeResult(
-            message=f"Started in the background:\n{shown}",
-            argv=argv,
-            restarted=True,
-            ok=True,
+            message=started.message,
+            argv=started.argv or argv,
+            restarted=started.ok,
+            ok=started.ok,
         )
 
     return RuntimeResult(message=f"{config.provider} is not a local runtime", argv=[], ok=False)
@@ -561,9 +596,7 @@ def ollama_model_names(base_url: str) -> List[str]:
 
 def _save_context(config: LLMConfig, tokens: int) -> None:
     if tokens > QWEN4_WINDOW_CEILING:
-        raise ValueError(
-            f"{tokens} is above the laptop ceiling of {QWEN4_WINDOW_CEILING} (512k)"
-        )
+        raise ValueError(f"{tokens} is above the laptop ceiling of {QWEN4_WINDOW_CEILING} (512k)")
     config.model.context.desired_window = tokens
     config.runtime.context = format_context_size(tokens)
     config.runtime.ctx_size = tokens
@@ -595,14 +628,20 @@ def handle_runtime_command(
 
     if name == "runtime":
         if not value:
-            window = desired_context_token(config) if is_local_provider(config.provider) else config.model.context.window_size
+            window = (
+                desired_context_token(config)
+                if is_local_provider(config.provider)
+                else config.model.context.window_size
+            )
             return RuntimeResult(
                 message=f"Provider: {config.provider}\nModel: {config.model.name}\nBase URL: {config.api.base_url}\nDesired window: {window}",
                 argv=launch_argv(config) if is_local_provider(config.provider) else [],
             )
         if not is_local_provider(value):
             return RuntimeResult(
-                message="Unknown runtime {0}. Use ollama, strata, unsloth, or llamacpp.".format(value),
+                message="Unknown runtime {0}. Use ollama, strata, unsloth, or llamacpp.".format(
+                    value
+                ),
                 argv=[],
                 ok=False,
             )
@@ -631,7 +670,10 @@ def handle_runtime_command(
 
     if name == "model":
         if not value:
-            lines = [f"Model: {config.runtime.model or config.model.name}", f"Provider: {config.provider}"]
+            lines = [
+                f"Model: {config.runtime.model or config.model.name}",
+                f"Provider: {config.provider}",
+            ]
             from clis.agent.runtime_manager import format_models, list_models
 
             records = list_models(config)
@@ -678,7 +720,9 @@ def handle_runtime_command(
                 ok=config.provider == "ollama",
             )
         if not value:
-            return RuntimeResult(message=f"kv: {config.runtime.kv or '(unset)'}", argv=strata_argv(config, plan=True))
+            return RuntimeResult(
+                message=f"kv: {config.runtime.kv or '(unset)'}", argv=strata_argv(config, plan=True)
+            )
         config.runtime.kv = value
         config_manager.save_llm_config(config)
         result = apply_launch(config, restart)
@@ -687,7 +731,10 @@ def handle_runtime_command(
 
     if name == "port":
         if not value:
-            return RuntimeResult(message=f"port: {config.runtime.port or '(default)'}\n{config.api.base_url}", argv=launch_argv(config))
+            return RuntimeResult(
+                message=f"port: {config.runtime.port or '(default)'}\n{config.api.base_url}",
+                argv=launch_argv(config),
+            )
         port = int(value)
         config.runtime.port = port
         if config.provider == "strata":
@@ -706,6 +753,9 @@ def handle_runtime_command(
         result.message = f"Port set to {port}.\n" + result.message
         return result
 
+    if name in _RESOURCE_FIELDS:
+        return _handle_resource_setting(config_manager, config, name, value, restart)
+
     if name == "apply":
         if not restart:
             argv = launch_argv(config, plan=True)
@@ -723,3 +773,60 @@ def handle_runtime_command(
         return result
 
     return RuntimeResult(message=f"Unknown runtime command /{name}", argv=[], ok=False)
+
+
+def _handle_resource_setting(
+    config_manager: ConfigManager,
+    config: LLMConfig,
+    name: str,
+    value: str,
+    restart: bool,
+) -> RuntimeResult:
+    """Save an optional resource flag. Launch-scoped changes still need --restart."""
+    field = _RESOURCE_FIELDS[name]
+    allowed = {
+        "load-mode": _LOAD_MODES,
+        "cache-k": _CACHE_TYPES,
+        "cache-v": _CACHE_TYPES,
+        "ple": _PLE_VALUES,
+        "mtp": _MTP_VALUES,
+    }[name]
+    llama_like = name in ("load-mode", "cache-k", "cache-v")
+    if llama_like and config.provider not in ("llamacpp", "unsloth", "ollama"):
+        return RuntimeResult(
+            message=f"/{name} is for llama.cpp, Unsloth, or Ollama.",
+            argv=[],
+            ok=False,
+        )
+    if name in ("ple", "mtp") and config.provider != "strata":
+        return RuntimeResult(message=f"/{name} is a strata launch flag.", argv=[], ok=False)
+    if llama_like and config.provider == "ollama" and name != "cache-k":
+        return RuntimeResult(
+            message=f"/{name} is a llama.cpp/Unsloth launch flag. Ollama does not use it.",
+            argv=[],
+            ok=False,
+        )
+    current = getattr(config.runtime, field) or "(unset)"
+    if not value:
+        return RuntimeResult(message=f"{name}: {current}", argv=launch_argv(config), ok=True)
+    if value not in allowed:
+        return RuntimeResult(
+            message=f"Unknown {name} {value}. Use {', '.join(allowed)}.",
+            argv=[],
+            ok=False,
+        )
+    setattr(config.runtime, field, value)
+    config_manager.save_llm_config(config)
+    if config.provider == "ollama":
+        return RuntimeResult(
+            message=(
+                f"{name} set to {value}. "
+                "Ollama picks this up only when CLIS starts ollama serve. "
+                "A running Ollama.app is unchanged."
+            ),
+            argv=["ollama", "serve"],
+            ok=True,
+        )
+    result = apply_launch(config, restart)
+    result.message = f"{name} set to {value}.\n" + result.message
+    return result
