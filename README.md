@@ -60,7 +60,11 @@ clis -p "show git status"
 clis -p "commit the modified files"
 clis -p "list running containers"
 clis -p "find TODOs in Python files"
+clis -p --permission workspace "run the unit tests"
+clis -p --permission readonly "summarize this repository"
 ```
+
+`clis -p` defaults to `--permission full`, which keeps the current headless behavior: writes and shell commands run without a confirmation prompt. Scripts and scheduled tasks can opt into a tighter tier. `--permission workspace` allows writes inside the session directory and refuses writes outside it, plus obvious privilege, network, and redirect-out commands. `--permission readonly` refuses file writes and allows only inspected read-only commands. These shell checks are best-effort and are not a sandbox.
 
 ### TUI
 
@@ -168,7 +172,7 @@ The model sees seven tools:
 
 Git and Docker are not separate tools. If the query mentions them, the matching skill in `skills/git.md` or `skills/docker.md` is appended, and the model uses `execute_command`. Other markdown skills in the built-in folder or `~/.clis/skills` are appended when the query matches the skill name. `clis skill` can add more.
 
-The TUI asks before `write_file`, `edit_file`, and `execute_command`. The prompt shows the command or a short diff, and Allow once, Allow session, or Deny stay on screen. `/settings` can change `permission_mode` to `accept_edits`, `bypass`, or `plan`. Commands that match the blacklist in `~/.clis/config/safety.yaml` fail without asking. `clis -p` still runs without a confirmation prompt. Tool cards highlight shell commands and source, and keep spaces when a long line wraps.
+The TUI asks before `write_file`, `edit_file`, and `execute_command`. The prompt shows the command or a short diff, and Allow once, Allow session, or Deny stay on screen. `/settings` can change `permission_mode` to `accept_edits`, `bypass`, or `plan`. Commands that match the blacklist in `~/.clis/config/safety.yaml` fail without asking. If the blacklist check itself fails, the command is refused. `clis -p` still runs without a confirmation prompt unless a tighter `--permission` tier is selected. Tool cards highlight shell commands and source, and keep spaces when a long line wraps.
 
 `read_file` can reopen a compacted tool result with `artifact:<id>`. Relative paths resolve against the session directory.
 
