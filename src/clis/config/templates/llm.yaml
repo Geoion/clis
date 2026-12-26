@@ -45,6 +45,12 @@ cost:
   enabled: true
   daily_threshold: 10.0
 
+# Turn caps. 0 leaves the cap off. clis -p --max-seconds / --max-tokens
+# and CLIS_MAX_SECONDS / CLIS_MAX_TOKENS override these values.
+budget:
+  max_wall_seconds: 0
+  max_total_tokens: 0
+
 runtime:
   keep_alive: 30m
   context: 256k
