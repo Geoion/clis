@@ -106,6 +106,7 @@ class ClisApp(App):
             config_manager=self.config_manager,
             session_manager=self.session_manager,
             auto_approve=False,
+            mode="tui",
         )
         # Do NOT name this `_running` — Textual App already uses that attribute.
         self._turn_active = False
@@ -1092,6 +1093,7 @@ class ClisApp(App):
                 config_manager=self.config_manager,
                 session_manager=self.session_manager,
                 auto_approve=False,
+                mode="tui",
             )
             self._replay_session()
             self._prompt_status().update_status(state="idle")
@@ -1113,6 +1115,7 @@ class ClisApp(App):
                 config_manager=self.config_manager,
                 session_manager=self.session_manager,
                 auto_approve=False,
+                mode="tui",
             )
             self._replay_session()
             self._prompt_status().update_status(state="idle")
