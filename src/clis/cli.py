@@ -35,6 +35,14 @@ from clis.utils.timing import enable, log_startup, mark
     help="Run one headless query and print the result (non-interactive)",
 )
 @click.option(
+    "--permission",
+    "print_permission",
+    type=click.Choice(["full", "workspace", "readonly"], case_sensitive=False),
+    default="full",
+    show_default=True,
+    help="Headless permission tier for -p/--print. Tightened tiers must be chosen explicitly.",
+)
+@click.option(
     "--resume",
     "resume_id",
     type=str,
@@ -54,6 +62,7 @@ def main(
     minimal: bool,
     debug: bool,
     print_query: Optional[str],
+    print_permission: str,
     resume_id: Optional[str],
     continue_session: bool,
 ) -> None:
@@ -85,8 +94,16 @@ def main(
     if print_query is not None:
         from clis.tui.print_runner import run_print
 
-        code = run_print(print_query, verbose=verbose or debug)
+        code = run_print(
+            print_query,
+            verbose=verbose or debug,
+            permission=print_permission,
+        )
         sys.exit(code)
+
+    if (print_permission or "full").strip().lower() != "full":
+        click.echo("Error: --permission applies only to clis -p/--print.", err=True)
+        sys.exit(1)
 
     # Config before Textual, so a missing setup exits without loading the UI.
     config_manager = ConfigManager()
