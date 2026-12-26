@@ -4,7 +4,7 @@ Local coding agent for Ollama, Strata, Unsloth, and llama.cpp.
 
 [![Python Version](https://img.shields.io/badge/python-3.8%2B-blue)](https://www.python.org/downloads/)
 [![License](https://img.shields.io/badge/license-Apache%202.0-green)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.2.16-orange)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.2.17-orange)](CHANGELOG.md)
 
 CLIS runs against a local LLM on this machine: Ollama, Strata, Unsloth, or llama.cpp.
 
