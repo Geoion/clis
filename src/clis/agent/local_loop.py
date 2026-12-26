@@ -26,6 +26,7 @@ from clis.agent.context_pack import (
     prepare_conversation,
     titled_tool_block,
 )
+from clis.agent.headless_policy import headless_denial
 from clis.agent.permissions import (
     PermissionGate,
     needs_confirmation,
@@ -562,6 +563,7 @@ class LocalToolLoop:
         auto_approve: bool = True,
         permission_gate: Optional[PermissionGate] = None,
         followups: Optional[queue.Queue] = None,
+        headless_permission: str = "full",
     ):
         self.config_manager = config_manager
         self.tools = tools
@@ -570,6 +572,7 @@ class LocalToolLoop:
         self.auto_approve = auto_approve
         self.permission_gate = permission_gate or PermissionGate()
         self.followups = followups if followups is not None else queue.Queue()
+        self.headless_permission = headless_permission
 
     def run(
         self,
@@ -1301,6 +1304,14 @@ class LocalToolLoop:
             blocked = _blacklist_hit(self.config_manager, str(arguments.get("command") or ""))
             if blocked:
                 return False, blocked
+        denied = headless_denial(
+            self.headless_permission,
+            name,
+            arguments,
+            session.cwd or "",
+        )
+        if denied:
+            return False, denied
         if not needs_confirmation(
             name,
             session.permission_mode,
@@ -1398,7 +1409,7 @@ def _blacklist_hit(config_manager: ConfigManager, command: str) -> str:
         blocked, pattern = BlacklistChecker(config_manager).check(command)
     except Exception as exc:
         logger.warning("Blacklist check failed: %s", exc)
-        return ""
+        return f"Command blocked: safety check failed: {exc}"
     if blocked:
         return f"Command blocked by safety policy: {pattern}"
     return ""
