@@ -60,6 +60,8 @@ class SessionAgent:
         session_manager: Optional[SessionManager] = None,
         on_event: Optional[EventCallback] = None,
         auto_approve: bool = True,
+        max_wall_seconds: Optional[float] = None,
+        max_total_tokens: Optional[int] = None,
     ):
         self.config_manager = config_manager or ConfigManager()
         self.session_manager = session_manager or SessionManager()
@@ -68,6 +70,8 @@ class SessionAgent:
         self._tools = tools
         self.on_event = on_event
         self.auto_approve = auto_approve
+        self.max_wall_seconds = max_wall_seconds
+        self.max_total_tokens = max_total_tokens
         self._cancel = threading.Event()
         self._local_memory = None
         self.permission_gate = PermissionGate()
@@ -141,6 +145,8 @@ class SessionAgent:
             auto_approve=self.auto_approve,
             permission_gate=self.permission_gate,
             followups=self.followups,
+            max_wall_seconds=self.max_wall_seconds,
+            max_total_tokens=self.max_total_tokens,
         )
         query = user_text(self.session)
         try:
