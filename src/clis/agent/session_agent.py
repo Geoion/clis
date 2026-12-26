@@ -60,6 +60,7 @@ class SessionAgent:
         session_manager: Optional[SessionManager] = None,
         on_event: Optional[EventCallback] = None,
         auto_approve: bool = True,
+        headless_permission: str = "full",
     ):
         self.config_manager = config_manager or ConfigManager()
         self.session_manager = session_manager or SessionManager()
@@ -68,6 +69,7 @@ class SessionAgent:
         self._tools = tools
         self.on_event = on_event
         self.auto_approve = auto_approve
+        self.headless_permission = headless_permission
         self._cancel = threading.Event()
         self._local_memory = None
         self.permission_gate = PermissionGate()
@@ -141,6 +143,7 @@ class SessionAgent:
             auto_approve=self.auto_approve,
             permission_gate=self.permission_gate,
             followups=self.followups,
+            headless_permission=self.headless_permission,
         )
         query = user_text(self.session)
         try:
