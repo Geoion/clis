@@ -63,6 +63,7 @@ class SessionAgent:
         mode: str = "",
         max_wall_seconds: Optional[float] = None,
         max_total_tokens: Optional[int] = None,
+        headless_permission: str = "full",
     ):
         self.config_manager = config_manager or ConfigManager()
         self.session_manager = session_manager or SessionManager()
@@ -74,6 +75,7 @@ class SessionAgent:
         self.mode = mode or ("print" if auto_approve else "tui")
         self.max_wall_seconds = max_wall_seconds
         self.max_total_tokens = max_total_tokens
+        self.headless_permission = headless_permission
         self._cancel = threading.Event()
         self._local_memory = None
         self.permission_gate = PermissionGate()
@@ -149,6 +151,7 @@ class SessionAgent:
             followups=self.followups,
             max_wall_seconds=self.max_wall_seconds,
             max_total_tokens=self.max_total_tokens,
+            headless_permission=self.headless_permission,
         )
         query = user_text(self.session)
         from clis.agent import run_log
