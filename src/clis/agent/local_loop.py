@@ -19,6 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Dict, Generator, List, Optional, Tuple
 
+from clis.agent import run_log
 from clis.agent.context_pack import (
     ArtifactStore,
     PackReport,
@@ -588,6 +589,19 @@ class LocalToolLoop:
         from clis.agent.runtime_manager import RuntimeResult, iter_runtime_preload
         from clis.config.runtime_tokenizer import bind_runtime
 
+        run_log.start_turn(
+            session,
+            user_query,
+            auto_approve=self.auto_approve,
+            provider=str(config.provider or ""),
+            model=str(getattr(config.model, "name", "") or ""),
+            retry_enabled=bool(config.retry.enabled),
+            retry_max_attempts=int(config.retry.max_attempts),
+            permission_mode=session.permission_mode,
+        )
+        run_outcome = "error"
+        run_steps = 0
+
         if not os.environ.get("PYTEST_CURRENT_TEST"):
             walker = iter_runtime_preload(config, cancelled=cancelled)
             loaded = RuntimeResult(message="", argv=[], ok=True)
@@ -603,9 +617,11 @@ class LocalToolLoop:
                 if isinstance(stop.value, RuntimeResult):
                     loaded = stop.value
             if cancelled():
+                run_log.finish_turn("cancelled", session, steps=0)
                 yield AgentEvent(type="cancelled", content="Turn cancelled")
                 return
             if not loaded.ok:
+                run_log.finish_turn("error", session, steps=0)
                 yield AgentEvent(type="error", content=loaded.message or "Runtime is not ready.")
                 return
 
@@ -675,6 +691,7 @@ class LocalToolLoop:
             todo_tool.on_change = _save_todos
 
         def summarize(prompt: str) -> str:
+            summary_started = time.perf_counter()
             result = _chat(
                 provider,
                 [
@@ -685,6 +702,12 @@ class LocalToolLoop:
                 effort="none",
                 max_tokens=SUMMARY_MAX_TOKENS,
                 stop=cancelled,
+            )
+            run_log.note_model_call(
+                result,
+                (time.perf_counter() - summary_started) * 1000.0,
+                attempt=1,
+                purpose="compact_summary",
             )
             return result.content or result.reasoning
 
@@ -769,6 +792,7 @@ class LocalToolLoop:
                     note = "Mentioned files:\n" + "\n".join(mentions)
                     noted = _attach_skill_note(noted, user_query, note)
                 occupancy["packed"] = estimate_messages(noted)
+                run_log.note_compact(report, occupancy["packed"])
                 return noted, report
             finally:
                 clock["pack_ms"] += (time.perf_counter() - started) * 1000.0
@@ -817,7 +841,10 @@ class LocalToolLoop:
             reported_prefill = False
 
             for step in range(MAX_ITERATIONS):
+                run_steps = step + 1
+                run_log.set_step(step)
                 if cancelled():
+                    run_outcome = "cancelled"
                     yield AgentEvent(type="cancelled", content="Turn cancelled")
                     return
                 if pending is None:
@@ -827,6 +854,7 @@ class LocalToolLoop:
                     pending = None
                     conversation.append(ChatMessage(role="user", content=steer_text))
                     session.add_message("user", steer_text, meta={"steer": True})
+                    run_log.note_steer(run_log.steer_kind(steer_text))
                     yield AgentEvent(type="warning", content=notice)
                 streamed_thinking = False
                 result = None
@@ -852,13 +880,21 @@ class LocalToolLoop:
                     if event.type == "thinking" and event.meta.get("stream") == "delta":
                         streamed_thinking = True
                     yield event
-                clock["model_ms"] += (time.perf_counter() - model_started) * 1000.0
+                model_ms = (time.perf_counter() - model_started) * 1000.0
+                clock["model_ms"] += model_ms
                 if cancelled():
+                    run_outcome = "cancelled"
                     yield AgentEvent(type="cancelled", content="Turn cancelled")
                     return
                 if result is None:
+                    run_outcome = "error"
                     yield AgentEvent(type="error", content="The model returned an empty stream.")
                     return
+                run_log.note_model_call(
+                    result,
+                    model_ms,
+                    attempt=int(getattr(self, "_run_log_attempt", 1) or 1),
+                )
                 if result.prompt_tokens and not reported_prefill:
                     reported_prefill = True
                     logger.info(
@@ -938,6 +974,7 @@ class LocalToolLoop:
                         complete_session(session)
                     if timing_enabled() and session.task_state.marks:
                         logger.info("memory marks %s", session.task_state.marks)
+                    run_outcome = "completed"
                     yield _done(final)
                     return
 
@@ -950,6 +987,7 @@ class LocalToolLoop:
                     pending = blocked
                     for call in result.tool_calls:
                         if cancelled():
+                            run_outcome = "cancelled"
                             yield AgentEvent(type="cancelled", content="Turn cancelled")
                             return
                         yield AgentEvent(
@@ -974,12 +1012,19 @@ class LocalToolLoop:
                             content=blocked[0],
                             meta={"tool": call.name, "success": False},
                         )
+                        run_log.note_tool_call(
+                            call.name,
+                            call.arguments if isinstance(call.arguments, dict) else {},
+                            success=False,
+                            blocked=True,
+                        )
                     continue
 
                 failed = False
                 prepared = []
                 for call in result.tool_calls:
                     if cancelled():
+                        run_outcome = "cancelled"
                         yield AgentEvent(type="cancelled", content="Turn cancelled")
                         return
                     arguments = call.arguments if isinstance(call.arguments, dict) else {}
@@ -997,14 +1042,18 @@ class LocalToolLoop:
                 ran = self._run_prepared(prepared, calls, cancelled)
                 for call, arguments, allowed, reason, preview in prepared:
                     if cancelled() and not allowed:
+                        run_outcome = "cancelled"
                         yield AgentEvent(type="cancelled", content="Turn cancelled")
                         return
+                    elapsed = 0.0
+                    cached_repeat = False
                     if not allowed:
                         output, success = reason, False
                     else:
                         hint = calls.repeat_hint(call.name, arguments, self.memory)
                         if hint is not None:
                             output, success = hint, True
+                            cached_repeat = True
                         else:
                             output, success, elapsed = ran.get(
                                 id(call), ("tool failed", False, 0.0)
@@ -1067,6 +1116,15 @@ class LocalToolLoop:
                         content=stored[:4000],
                         meta={"tool": call.name, "success": success, "artifact_id": artifact_id},
                     )
+                    run_log.note_tool_call(
+                        call.name,
+                        arguments,
+                        success=success,
+                        elapsed_ms=elapsed,
+                        denied=not allowed,
+                        deny_kind=run_log.deny_kind(reason) if not allowed else "",
+                        cached_repeat=cached_repeat,
+                    )
                     failed = failed or not success
                 guard.after_batch(batch, failed=failed)
                 occupancy["packed"] = estimate_messages(conversation)
@@ -1091,9 +1149,11 @@ class LocalToolLoop:
                     type="warning",
                     content="Dropped a follow-up because the step cap was reached.",
                 )
+            run_outcome = "step_cap"
             yield AgentEvent(type="warning", content="Stopped at the step cap.")
             yield _done(final or "Stopped at the step cap.")
         finally:
+            run_log.finish_turn(run_outcome, session, steps=run_steps)
             clear_workspace()
 
     def _stream_step(
@@ -1112,7 +1172,9 @@ class LocalToolLoop:
         attempts = retry.max_attempts if retry.enabled else 1
         delay = max(0, int(retry.delay or 0))
         last_error: Optional[Exception] = None
+        self._run_log_attempt = 1
         for attempt in range(max(1, attempts)):
+            self._run_log_attempt = attempt + 1
             if cancelled():
                 return
             try:
@@ -1133,6 +1195,7 @@ class LocalToolLoop:
                 if cancelled() or not _retryable(exc) or attempt + 1 >= attempts:
                     raise
                 logger.warning("Model call failed, retrying: %s", exc)
+                run_log.note_model_retry(attempt + 1, exc, delay)
                 deadline = time.monotonic() + delay
                 while time.monotonic() < deadline:
                     if cancelled():
@@ -1296,10 +1359,12 @@ class LocalToolLoop:
         cancelled,
     ) -> Generator[AgentEvent, None, tuple]:
         if plan_blocks(name, session.permission_mode):
+            run_log.note_permission(name, "plan", arguments)
             return False, "Plan mode is on. Confirm the plan before editing or running commands."
         if name == "execute_command":
             blocked = _blacklist_hit(self.config_manager, str(arguments.get("command") or ""))
             if blocked:
+                run_log.note_permission(name, "blacklist", arguments)
                 return False, blocked
         if not needs_confirmation(
             name,
@@ -1307,6 +1372,8 @@ class LocalToolLoop:
             auto_approve=self.auto_approve,
             session_allowed=self.permission_gate.session_allowed,
         ):
+            if name in ("write_file", "edit_file", "execute_command"):
+                run_log.note_permission(name, "auto", arguments)
             return True, ""
         self.permission_gate.reset_turn()
         yield AgentEvent(
@@ -1320,6 +1387,7 @@ class LocalToolLoop:
             meta={"tool": name, "params": arguments, "preview": preview},
         )
         decision = self.permission_gate.wait(cancelled)
+        run_log.note_permission(name, decision or "deny", arguments)
         if decision == "allow_session":
             self.permission_gate.session_allowed.add(name)
             return True, ""
