@@ -4,7 +4,7 @@ Local coding agent for Ollama, Strata, Unsloth, and llama.cpp.
 
 [![Python Version](https://img.shields.io/badge/python-3.8%2B-blue)](https://www.python.org/downloads/)
 [![License](https://img.shields.io/badge/license-Apache%202.0-green)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.2.16-orange)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.2.17-orange)](CHANGELOG.md)
 
 CLIS runs against a local LLM on this machine: Ollama, Strata, Unsloth, or llama.cpp.
 
@@ -60,7 +60,14 @@ clis -p "show git status"
 clis -p "commit the modified files"
 clis -p "list running containers"
 clis -p "find TODOs in Python files"
+clis -p --max-seconds 120 --max-tokens 200000 "fix the failing test"
+clis -p --permission workspace "run the unit tests"
+clis -p --permission readonly "summarize this repository"
 ```
+
+A headless turn still stops at 32 model steps. Wall-clock and token caps stay off unless `llm.yaml` `budget.max_wall_seconds` / `budget.max_total_tokens`, `CLIS_MAX_SECONDS` / `CLIS_MAX_TOKENS`, or the `-p` flags set a positive limit. The token cap counts prompt plus completion tokens. The wall clock starts after runtime load, when packing begins. Hitting the step cap, wall clock, or token cap prints an incomplete report, leaves the task note active, and `clis -p` exits 3. Exit 0 is success, 1 is an error, 2 is the `clis run` stub, and 130 is cancel. If the model finishes while todos remain open, the reply notes those todos and the turn still counts as completed.
+
+`clis -p` defaults to `--permission full`, which keeps the current headless behavior: writes and shell commands run without a confirmation prompt. Scripts and scheduled tasks can opt into a tighter tier. `--permission workspace` allows writes inside the session directory and refuses writes outside it, plus obvious privilege, network, and redirect-out commands. `--permission readonly` refuses file writes and allows only inspected read-only commands. These shell checks are best-effort and are not a sandbox. `--permission`, `--max-seconds`, and `--max-tokens` can be combined on the same `clis -p` run.
 
 ### TUI
 
@@ -168,7 +175,9 @@ The model sees seven tools:
 
 Git and Docker are not separate tools. If the query mentions them, the matching skill in `skills/git.md` or `skills/docker.md` is appended, and the model uses `execute_command`. Other markdown skills in the built-in folder or `~/.clis/skills` are appended when the query matches the skill name. `clis skill` can add more.
 
-The TUI asks before `write_file`, `edit_file`, and `execute_command`. The prompt shows the command or a short diff, and Allow once, Allow session, or Deny stay on screen. `/settings` can change `permission_mode` to `accept_edits`, `bypass`, or `plan`. Commands that match the blacklist in `~/.clis/config/safety.yaml` fail without asking. `clis -p` still runs without a confirmation prompt. Tool cards highlight shell commands and source, and keep spaces when a long line wraps.
+After a successful `edit_file` or `write_file` that changes a file, CLIS checks that file and appends only new findings to the same tool result. The default checks are Python syntax, JSON parsing, and error-level linter findings when a project linter is already installed. Style warnings stay out of the prompt. Tests do not run unless `.clis/sensor.yaml` sets `test_command` or `CLIS_SENSOR_TEST` is set. Set `CLIS_SENSOR=0`, or `enabled: false` in `.clis/sensor.yaml`, to turn the checker off. `CLIS_SENSOR_LINTER=0` keeps the cheap syntax checks and skips the linter.
+
+The TUI asks before `write_file`, `edit_file`, and `execute_command`. The prompt shows the command or a short diff, and Allow once, Allow session, or Deny stay on screen. `/settings` can change `permission_mode` to `accept_edits`, `bypass`, or `plan`. Commands that match the blacklist in `~/.clis/config/safety.yaml` fail without asking. If the blacklist check itself fails, the command is refused. `clis -p` still runs without a confirmation prompt unless a tighter `--permission` tier is selected. Tool cards highlight shell commands and source, and keep spaces when a long line wraps.
 
 `read_file` can reopen a compacted tool result with `artifact:<id>`. Relative paths resolve against the session directory.
 
@@ -203,6 +212,8 @@ model:
 Long sessions compact older history: tool output is shortened first, and older turns can be summarized when that is still over the window. The line above the composer shows runtime load, prompt-read progress, packed occupancy, and a short note when history is compacted. `clis -p` starts that load immediately and prints the same progress on stderr. Stdout gets the final answer. The turn keeps running until the session is saved. When a tool call starts, the wait status leaves reading. Relative tool paths resolve against the session directory. Ollama, Strata, Unsloth, and llama.cpp all use this early load. Ollama also loads the configured model before the first message. `/compact` runs that packing immediately. Context estimates use the running model's tokenizer when that tokenizer can be read, and the character estimate otherwise. `grep`, `list_files`, `read_file`, `edit_file`, `search_replace`, and that packing use the `clis_native` extension when it is installed. Repeated listings in one process reuse the last walk until a directory changes. Definition and reference searches skip the same hidden and gitignored paths. `CLIS_NATIVE=0` keeps the Python path. `clis doctor` prints which one is active. It also prints an observe-only runtime memory section: RAM, compressed memory, swap, and each runtime's pid list, RSS, and physical footprint. CLIS does not limit those processes.
 
 `clis --debug` or `CLIS_TIMING=1` prints startup time and per-turn pack, model, and tool time.
+
+Each turn also appends a JSONL run log to `~/.clis/logs/runs/<session_id>.jsonl`. Lines record turn start and end, model calls (prompt and completion tokens, duration, attempt), model retries, tool results, permission decisions, steers, and compaction. File bodies are not written; a command is stored as length plus the first word. `CLIS_RUN_LOG=0` turns the log off. A write error does not stop the turn. The log stays on disk and is not added to the prompt.
 
 ## License
 

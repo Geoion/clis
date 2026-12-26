@@ -35,6 +35,26 @@ from clis.utils.timing import enable, log_startup, mark
     help="Run one headless query and print the result (non-interactive)",
 )
 @click.option(
+    "--max-seconds",
+    type=float,
+    default=None,
+    help="Turn wall-clock cap in seconds for clis -p (0 or unset leaves the cap off)",
+)
+@click.option(
+    "--max-tokens",
+    type=int,
+    default=None,
+    help="Turn token cap for clis -p: prompt plus completion (0 or unset leaves the cap off)",
+)
+@click.option(
+    "--permission",
+    "print_permission",
+    type=click.Choice(["full", "workspace", "readonly"], case_sensitive=False),
+    default="full",
+    show_default=True,
+    help="Headless permission tier for -p/--print. Tightened tiers must be chosen explicitly.",
+)
+@click.option(
     "--resume",
     "resume_id",
     type=str,
@@ -54,6 +74,9 @@ def main(
     minimal: bool,
     debug: bool,
     print_query: Optional[str],
+    max_seconds: Optional[float],
+    max_tokens: Optional[int],
+    print_permission: str,
     resume_id: Optional[str],
     continue_session: bool,
 ) -> None:
@@ -85,8 +108,18 @@ def main(
     if print_query is not None:
         from clis.tui.print_runner import run_print
 
-        code = run_print(print_query, verbose=verbose or debug)
+        code = run_print(
+            print_query,
+            verbose=verbose or debug,
+            max_wall_seconds=max_seconds,
+            max_total_tokens=max_tokens,
+            permission=print_permission,
+        )
         sys.exit(code)
+
+    if (print_permission or "full").strip().lower() != "full":
+        click.echo("Error: --permission applies only to clis -p/--print.", err=True)
+        sys.exit(1)
 
     # Config before Textual, so a missing setup exits without loading the UI.
     config_manager = ConfigManager()

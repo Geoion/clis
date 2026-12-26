@@ -22,12 +22,16 @@ def run_print(
     query: str,
     config_manager: Optional[ConfigManager] = None,
     verbose: bool = False,
+    max_wall_seconds: Optional[float] = None,
+    max_total_tokens: Optional[int] = None,
+    permission: str = "full",
 ) -> int:
     """
     Run a single headless turn and print the final result to stdout.
 
     Returns:
-        Exit code 0 on success, 1 on error
+        Exit code 0 on success, 1 on error, 3 when the turn is incomplete,
+        130 on cancel
     """
     from clis.utils.timing import log_startup, mark
 
@@ -45,6 +49,16 @@ def run_print(
     except (ValueError, OSError):
         pass
 
+    from clis.agent.headless_policy import normalize_headless_permission
+
+    tier = normalize_headless_permission(permission)
+    if not tier:
+        click.echo(
+            "Error: --permission must be full, workspace, or readonly.",
+            err=True,
+        )
+        return 1
+
     session_manager = SessionManager()
     session = session_manager.create()
     agent = SessionAgent(
@@ -52,10 +66,15 @@ def run_print(
         config_manager=config_manager,
         session_manager=session_manager,
         auto_approve=True,
+        mode="print",
+        max_wall_seconds=max_wall_seconds,
+        max_total_tokens=max_total_tokens,
+        headless_permission=tier,
     )
 
     code = 0
     final = ""
+    outcome = "completed"
     finished = False
     last_status = ""
     pending_nl = False
@@ -78,9 +97,17 @@ def run_print(
                 continue
             if event.type == "done":
                 final = event.content or ""
+                outcome = str(event.meta.get("outcome") or "completed")
                 timing = event.meta.get("timing")
                 if timing:
                     click.echo(str(timing), err=True)
+                if outcome != "completed":
+                    from clis.agent.budget import EXIT_INCOMPLETE, INCOMPLETE_OUTCOMES
+
+                    if outcome in INCOMPLETE_OUTCOMES:
+                        code = EXIT_INCOMPLETE
+                        if final:
+                            click.echo(final, err=True)
                 finished = True
                 continue
             if event.type == "error":
@@ -133,12 +160,12 @@ def run_print(
             from clis.agent.task_memory import complete_session, persist_session_memory
 
             persist_session_memory(session)
-            if code == 0:
+            if code == 0 and outcome == "completed":
                 complete_session(session)
             session_manager.save(session)
         except Exception:
             pass
-        if code == 0 and final:
+        if final and (code == 0 or code == 3):
             click.echo(final)
         return code
     except KeyboardInterrupt:

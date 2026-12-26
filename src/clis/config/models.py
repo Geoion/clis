@@ -166,6 +166,19 @@ class CostConfig(BaseModel):
     daily_threshold: float = Field(default=10.0, description="Daily cost threshold in CNY")
 
 
+class BudgetConfig(BaseModel):
+    """Turn-level caps. 0 leaves that cap off."""
+
+    max_wall_seconds: float = Field(
+        default=0,
+        description="Turn wall-clock cap in seconds. 0 disables the cap",
+    )
+    max_total_tokens: int = Field(
+        default=0,
+        description="Turn cap on prompt plus completion tokens. 0 disables the cap",
+    )
+
+
 class LLMConfig(BaseModel):
     """LLM configuration (llm.yaml)."""
 
@@ -176,6 +189,7 @@ class LLMConfig(BaseModel):
     model: ModelConfig = Field(default_factory=ModelConfig)
     retry: RetryConfig = Field(default_factory=RetryConfig)
     cost: CostConfig = Field(default_factory=CostConfig)
+    budget: BudgetConfig = Field(default_factory=BudgetConfig)
     runtime: RuntimeLaunchConfig = Field(
         default_factory=RuntimeLaunchConfig,
         description="Launch flags stored with the runtime CLI's own names",

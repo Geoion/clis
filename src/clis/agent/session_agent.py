@@ -60,6 +60,10 @@ class SessionAgent:
         session_manager: Optional[SessionManager] = None,
         on_event: Optional[EventCallback] = None,
         auto_approve: bool = True,
+        mode: str = "",
+        max_wall_seconds: Optional[float] = None,
+        max_total_tokens: Optional[int] = None,
+        headless_permission: str = "full",
     ):
         self.config_manager = config_manager or ConfigManager()
         self.session_manager = session_manager or SessionManager()
@@ -68,6 +72,10 @@ class SessionAgent:
         self._tools = tools
         self.on_event = on_event
         self.auto_approve = auto_approve
+        self.mode = mode or ("print" if auto_approve else "tui")
+        self.max_wall_seconds = max_wall_seconds
+        self.max_total_tokens = max_total_tokens
+        self.headless_permission = headless_permission
         self._cancel = threading.Event()
         self._local_memory = None
         self.permission_gate = PermissionGate()
@@ -141,8 +149,19 @@ class SessionAgent:
             auto_approve=self.auto_approve,
             permission_gate=self.permission_gate,
             followups=self.followups,
+            max_wall_seconds=self.max_wall_seconds,
+            max_total_tokens=self.max_total_tokens,
+            headless_permission=self.headless_permission,
         )
         query = user_text(self.session)
+        from clis.agent import run_log
+
+        run_log.attach(
+            self.session,
+            mode=self.mode,
+            auto_approve=self.auto_approve,
+            query=query,
+        )
         try:
             for event in loop.run(
                 self.session,
@@ -174,6 +193,7 @@ class SessionAgent:
                     self._local_memory.snapshot()
                 )
             self.session_manager.save(self.session)
+            run_log.finish_turn("error", self.session)
 
     def run_turn(self, user_query: str) -> Generator[AgentEvent, None, None]:
         """
@@ -193,20 +213,51 @@ class SessionAgent:
         yield start
         self.session.add_message("user", user_query)
         self.session_manager.save(self.session)
+        from clis.agent import run_log
+
+        run_log.attach(
+            self.session,
+            mode=self.mode,
+            auto_approve=self.auto_approve,
+            query=user_query,
+        )
 
         if self.cancelled:
             event = AgentEvent(type="cancelled", content="Cancelled before start")
             self._emit(event)
             yield event
+            run_log.start_turn(
+                self.session,
+                user_query,
+                auto_approve=self.auto_approve,
+                permission_mode=self.session.permission_mode,
+            )
+            run_log.finish_turn("cancelled", self.session, steps=0)
             return
 
         try:
             config = self.config_manager.load_llm_config()
         except (ValueError, OSError) as exc:
+            run_log.start_turn(
+                self.session,
+                user_query,
+                auto_approve=self.auto_approve,
+                permission_mode=self.session.permission_mode,
+            )
+            run_log.finish_turn("error", self.session, steps=0)
             yield from self._fail(str(exc))
             return
 
         if not is_local_provider(config.provider):
+            run_log.start_turn(
+                self.session,
+                user_query,
+                auto_approve=self.auto_approve,
+                provider=str(config.provider or ""),
+                model=str(getattr(config.model, "name", "") or ""),
+                permission_mode=self.session.permission_mode,
+            )
+            run_log.finish_turn("error", self.session, steps=0)
             yield from self._fail(cloud_provider_message(config.provider))
             return
 

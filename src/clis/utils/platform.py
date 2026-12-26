@@ -114,6 +114,16 @@ def get_logs_dir() -> Path:
     return get_clis_dir() / "logs"
 
 
+def get_runs_dir() -> Path:
+    """
+    Get the JSONL run-log directory (~/.clis/logs/runs).
+
+    Returns:
+        Path to the append-only run logs
+    """
+    return get_logs_dir() / "runs"
+
+
 def ensure_dir(path: Path) -> None:
     """
     Ensure a directory exists, create it if it doesn't.

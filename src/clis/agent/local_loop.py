@@ -19,6 +19,16 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Dict, Generator, List, Optional, Tuple
 
+from clis.agent import run_log
+from clis.agent.budget import (
+    OUTCOME_CANCELLED,
+    OUTCOME_COMPLETED,
+    OUTCOME_STEP_CAP,
+    OUTCOME_WALL_CLOCK,
+    completed_hint,
+    incomplete_report,
+    resolve_turn_budget,
+)
 from clis.agent.context_pack import (
     ArtifactStore,
     PackReport,
@@ -26,6 +36,7 @@ from clis.agent.context_pack import (
     prepare_conversation,
     titled_tool_block,
 )
+from clis.agent.headless_policy import headless_denial
 from clis.agent.permissions import (
     PermissionGate,
     needs_confirmation,
@@ -562,6 +573,9 @@ class LocalToolLoop:
         auto_approve: bool = True,
         permission_gate: Optional[PermissionGate] = None,
         followups: Optional[queue.Queue] = None,
+        max_wall_seconds: Optional[float] = None,
+        max_total_tokens: Optional[int] = None,
+        headless_permission: str = "full",
     ):
         self.config_manager = config_manager
         self.tools = tools
@@ -570,6 +584,9 @@ class LocalToolLoop:
         self.auto_approve = auto_approve
         self.permission_gate = permission_gate or PermissionGate()
         self.followups = followups if followups is not None else queue.Queue()
+        self.max_wall_seconds = max_wall_seconds
+        self.max_total_tokens = max_total_tokens
+        self.headless_permission = headless_permission
 
     def run(
         self,
@@ -588,6 +605,19 @@ class LocalToolLoop:
         from clis.agent.runtime_manager import RuntimeResult, iter_runtime_preload
         from clis.config.runtime_tokenizer import bind_runtime
 
+        run_log.start_turn(
+            session,
+            user_query,
+            auto_approve=self.auto_approve,
+            provider=str(config.provider or ""),
+            model=str(getattr(config.model, "name", "") or ""),
+            retry_enabled=bool(config.retry.enabled),
+            retry_max_attempts=int(config.retry.max_attempts),
+            permission_mode=session.permission_mode,
+        )
+        run_outcome = "error"
+        run_steps = 0
+
         if not os.environ.get("PYTEST_CURRENT_TEST"):
             walker = iter_runtime_preload(config, cancelled=cancelled)
             loaded = RuntimeResult(message="", argv=[], ok=True)
@@ -603,9 +633,15 @@ class LocalToolLoop:
                 if isinstance(stop.value, RuntimeResult):
                     loaded = stop.value
             if cancelled():
-                yield AgentEvent(type="cancelled", content="Turn cancelled")
+                run_log.finish_turn("cancelled", session, steps=0)
+                yield AgentEvent(
+                    type="cancelled",
+                    content="Turn cancelled",
+                    meta={"outcome": OUTCOME_CANCELLED},
+                )
                 return
             if not loaded.ok:
+                run_log.finish_turn("error", session, steps=0)
                 yield AgentEvent(type="error", content=loaded.message or "Runtime is not ready.")
                 return
 
@@ -674,7 +710,17 @@ class LocalToolLoop:
 
             todo_tool.on_change = _save_todos
 
+        budget = resolve_turn_budget(
+            config,
+            max_wall_seconds=self.max_wall_seconds,
+            max_total_tokens=self.max_total_tokens,
+        )
+
+        def stop_turn() -> bool:
+            return bool(cancelled()) or budget.wall_expired()
+
         def summarize(prompt: str) -> str:
+            summary_started = time.perf_counter()
             result = _chat(
                 provider,
                 [
@@ -684,8 +730,15 @@ class LocalToolLoop:
                 tools=None,
                 effort="none",
                 max_tokens=SUMMARY_MAX_TOKENS,
-                stop=cancelled,
+                stop=stop_turn,
             )
+            run_log.note_model_call(
+                result,
+                (time.perf_counter() - summary_started) * 1000.0,
+                attempt=1,
+                purpose="compact_summary",
+            )
+            budget.add_usage(result.prompt_tokens, result.completion_tokens)
             return result.content or result.reasoning
 
         clock = {"pack_ms": 0.0, "model_ms": 0.0, "tool_ms": 0.0}
@@ -769,21 +822,45 @@ class LocalToolLoop:
                     note = "Mentioned files:\n" + "\n".join(mentions)
                     noted = _attach_skill_note(noted, user_query, note)
                 occupancy["packed"] = estimate_messages(noted)
+                run_log.note_compact(report, occupancy["packed"])
                 return noted, report
             finally:
                 clock["pack_ms"] += (time.perf_counter() - started) * 1000.0
 
-        def _done(content: str) -> AgentEvent:
-            meta: Dict[str, Any] = {}
+        def _done(content: str, outcome: str = OUTCOME_COMPLETED) -> AgentEvent:
+            meta: Dict[str, Any] = {"outcome": outcome}
+            meta.update(budget.snapshot())
             if timing_enabled():
-                meta = {
-                    "timing": format_turn(clock["pack_ms"], clock["model_ms"], clock["tool_ms"]),
-                    "pack_ms": clock["pack_ms"],
-                    "model_ms": clock["model_ms"],
-                    "tool_ms": clock["tool_ms"],
-                    "tools": list(tool_spans),
-                }
+                meta.update(
+                    {
+                        "timing": format_turn(
+                            clock["pack_ms"], clock["model_ms"], clock["tool_ms"]
+                        ),
+                        "pack_ms": clock["pack_ms"],
+                        "model_ms": clock["model_ms"],
+                        "tool_ms": clock["tool_ms"],
+                        "tools": list(tool_spans),
+                    }
+                )
             return AgentEvent(type="done", content=content, meta=meta)
+
+        def _cancelled_event() -> AgentEvent:
+            nonlocal run_outcome
+            run_outcome = OUTCOME_CANCELLED
+            return AgentEvent(
+                type="cancelled",
+                content="Turn cancelled",
+                meta={"outcome": OUTCOME_CANCELLED, **budget.snapshot()},
+            )
+
+        def _finish_incomplete(
+            outcome: str, partial: str = ""
+        ) -> Generator[AgentEvent, None, None]:
+            nonlocal run_outcome
+            run_outcome = outcome
+            report = incomplete_report(outcome, session, budget, partial=partial)
+            yield AgentEvent(type="warning", content=f"Turn incomplete: {outcome}")
+            yield _done(report, outcome)
 
         def emit_notices(report: PackReport) -> Generator[AgentEvent, None, None]:
             for note in report.notices():
@@ -800,6 +877,7 @@ class LocalToolLoop:
                 yield AgentEvent(type="notice", content=note)
 
         try:
+            budget.start()
             yield status_event("packing")
             conversation, report = pack()
             from clis.agent.task_memory import observe_state
@@ -817,16 +895,23 @@ class LocalToolLoop:
             reported_prefill = False
 
             for step in range(MAX_ITERATIONS):
+                run_steps = step + 1
+                run_log.set_step(step)
                 if cancelled():
-                    yield AgentEvent(type="cancelled", content="Turn cancelled")
+                    yield _cancelled_event()
+                    return
+                hit = budget.limit_hit()
+                if hit:
+                    yield from _finish_incomplete(hit, final)
                     return
                 if pending is None:
-                    pending = guard.settle(step)
+                    pending = guard.settle(step) or budget.near_limit_steer()
                 if pending is not None:
                     steer_text, notice = pending
                     pending = None
                     conversation.append(ChatMessage(role="user", content=steer_text))
                     session.add_message("user", steer_text, meta={"steer": True})
+                    run_log.note_steer(run_log.steer_kind(steer_text))
                     yield AgentEvent(type="warning", content=notice)
                 streamed_thinking = False
                 result = None
@@ -839,7 +924,7 @@ class LocalToolLoop:
                     conversation,
                     schemas,
                     effort,
-                    cancelled,
+                    stop_turn,
                     step_max_tokens(configured, step),
                     config,
                     occupancy,
@@ -852,12 +937,29 @@ class LocalToolLoop:
                     if event.type == "thinking" and event.meta.get("stream") == "delta":
                         streamed_thinking = True
                     yield event
-                clock["model_ms"] += (time.perf_counter() - model_started) * 1000.0
+                model_ms = (time.perf_counter() - model_started) * 1000.0
+                clock["model_ms"] += model_ms
+                budget.note_step()
                 if cancelled():
-                    yield AgentEvent(type="cancelled", content="Turn cancelled")
+                    yield _cancelled_event()
                     return
                 if result is None:
+                    if budget.wall_expired():
+                        yield from _finish_incomplete(OUTCOME_WALL_CLOCK, final)
+                        return
+                    run_outcome = "error"
                     yield AgentEvent(type="error", content="The model returned an empty stream.")
+                    return
+                run_log.note_model_call(
+                    result,
+                    model_ms,
+                    attempt=int(getattr(self, "_run_log_attempt", 1) or 1),
+                )
+                budget.add_usage(result.prompt_tokens, result.completion_tokens)
+                if budget.wall_expired() and result.tool_calls:
+                    yield from _finish_incomplete(
+                        OUTCOME_WALL_CLOCK, result.content or result.reasoning
+                    )
                     return
                 if result.prompt_tokens and not reported_prefill:
                     reported_prefill = True
@@ -938,7 +1040,11 @@ class LocalToolLoop:
                         complete_session(session)
                     if timing_enabled() and session.task_state.marks:
                         logger.info("memory marks %s", session.task_state.marks)
-                    yield _done(final)
+                    hint = completed_hint(session)
+                    if hint:
+                        final = final.rstrip() + "\n\n" + hint
+                    run_outcome = OUTCOME_COMPLETED
+                    yield _done(final, OUTCOME_COMPLETED)
                     return
 
                 batch = [
@@ -950,7 +1056,7 @@ class LocalToolLoop:
                     pending = blocked
                     for call in result.tool_calls:
                         if cancelled():
-                            yield AgentEvent(type="cancelled", content="Turn cancelled")
+                            yield _cancelled_event()
                             return
                         yield AgentEvent(
                             type="tool_start",
@@ -974,15 +1080,29 @@ class LocalToolLoop:
                             content=blocked[0],
                             meta={"tool": call.name, "success": False},
                         )
+                        run_log.note_tool_call(
+                            call.name,
+                            call.arguments if isinstance(call.arguments, dict) else {},
+                            success=False,
+                            blocked=True,
+                        )
                     continue
 
                 failed = False
                 prepared = []
                 for call in result.tool_calls:
                     if cancelled():
-                        yield AgentEvent(type="cancelled", content="Turn cancelled")
+                        yield _cancelled_event()
                         return
                     arguments = call.arguments if isinstance(call.arguments, dict) else {}
+                    if call.name == "execute_command":
+                        arguments = dict(arguments)
+                        timeout = arguments.get("timeout", 120)
+                        try:
+                            timeout = int(timeout)
+                        except (TypeError, ValueError):
+                            timeout = 120
+                        arguments["timeout"] = budget.clamp_timeout(timeout)
                     preview = _preview_change(self.executor, call.name, arguments)
                     yield AgentEvent(
                         type="tool_start",
@@ -997,14 +1117,17 @@ class LocalToolLoop:
                 ran = self._run_prepared(prepared, calls, cancelled)
                 for call, arguments, allowed, reason, preview in prepared:
                     if cancelled() and not allowed:
-                        yield AgentEvent(type="cancelled", content="Turn cancelled")
+                        yield _cancelled_event()
                         return
+                    elapsed = 0.0
+                    cached_repeat = False
                     if not allowed:
                         output, success = reason, False
                     else:
                         hint = calls.repeat_hint(call.name, arguments, self.memory)
                         if hint is not None:
                             output, success = hint, True
+                            cached_repeat = True
                         else:
                             output, success, elapsed = ran.get(
                                 id(call), ("tool failed", False, 0.0)
@@ -1067,6 +1190,15 @@ class LocalToolLoop:
                         content=stored[:4000],
                         meta={"tool": call.name, "success": success, "artifact_id": artifact_id},
                     )
+                    run_log.note_tool_call(
+                        call.name,
+                        arguments,
+                        success=success,
+                        elapsed_ms=elapsed,
+                        denied=not allowed,
+                        deny_kind=run_log.deny_kind(reason) if not allowed else "",
+                        cached_repeat=cached_repeat,
+                    )
                     failed = failed or not success
                 guard.after_batch(batch, failed=failed)
                 occupancy["packed"] = estimate_messages(conversation)
@@ -1091,9 +1223,9 @@ class LocalToolLoop:
                     type="warning",
                     content="Dropped a follow-up because the step cap was reached.",
                 )
-            yield AgentEvent(type="warning", content="Stopped at the step cap.")
-            yield _done(final or "Stopped at the step cap.")
+            yield from _finish_incomplete(OUTCOME_STEP_CAP, final)
         finally:
+            run_log.finish_turn(run_outcome, session, steps=run_steps)
             clear_workspace()
 
     def _stream_step(
@@ -1112,7 +1244,9 @@ class LocalToolLoop:
         attempts = retry.max_attempts if retry.enabled else 1
         delay = max(0, int(retry.delay or 0))
         last_error: Optional[Exception] = None
+        self._run_log_attempt = 1
         for attempt in range(max(1, attempts)):
+            self._run_log_attempt = attempt + 1
             if cancelled():
                 return
             try:
@@ -1133,6 +1267,7 @@ class LocalToolLoop:
                 if cancelled() or not _retryable(exc) or attempt + 1 >= attempts:
                     raise
                 logger.warning("Model call failed, retrying: %s", exc)
+                run_log.note_model_retry(attempt + 1, exc, delay)
                 deadline = time.monotonic() + delay
                 while time.monotonic() < deadline:
                     if cancelled():
@@ -1296,17 +1431,30 @@ class LocalToolLoop:
         cancelled,
     ) -> Generator[AgentEvent, None, tuple]:
         if plan_blocks(name, session.permission_mode):
+            run_log.note_permission(name, "plan", arguments)
             return False, "Plan mode is on. Confirm the plan before editing or running commands."
         if name == "execute_command":
             blocked = _blacklist_hit(self.config_manager, str(arguments.get("command") or ""))
             if blocked:
+                run_log.note_permission(name, "blacklist", arguments)
                 return False, blocked
+        denied = headless_denial(
+            self.headless_permission,
+            name,
+            arguments,
+            session.cwd or "",
+        )
+        if denied:
+            run_log.note_permission(name, "deny", arguments)
+            return False, denied
         if not needs_confirmation(
             name,
             session.permission_mode,
             auto_approve=self.auto_approve,
             session_allowed=self.permission_gate.session_allowed,
         ):
+            if name in ("write_file", "edit_file", "execute_command"):
+                run_log.note_permission(name, "auto", arguments)
             return True, ""
         self.permission_gate.reset_turn()
         yield AgentEvent(
@@ -1320,6 +1468,7 @@ class LocalToolLoop:
             meta={"tool": name, "params": arguments, "preview": preview},
         )
         decision = self.permission_gate.wait(cancelled)
+        run_log.note_permission(name, decision or "deny", arguments)
         if decision == "allow_session":
             self.permission_gate.session_allowed.add(name)
             return True, ""
@@ -1363,6 +1512,9 @@ class LocalToolLoop:
 
     def _execute(self, call: ToolCall) -> tuple:
         arguments = call.arguments if isinstance(call.arguments, dict) else {}
+        from clis.agent.sensors import append_edit_sensor, capture_edit_baseline
+
+        baseline = capture_edit_baseline(call.name, arguments)
         try:
             result = self.executor.execute(call.name, arguments)
         except Exception as exc:
@@ -1371,6 +1523,8 @@ class LocalToolLoop:
         text = result.output or ""
         if result.error and not result.success:
             text = result.error if not text else f"{text}\n{result.error}"
+        if result.success:
+            text = append_edit_sensor(text, call.name, arguments, baseline)
         return text or ("ok" if result.success else "tool failed"), bool(result.success)
 
     def _note(self, name: str, arguments: dict) -> None:
@@ -1398,7 +1552,7 @@ def _blacklist_hit(config_manager: ConfigManager, command: str) -> str:
         blocked, pattern = BlacklistChecker(config_manager).check(command)
     except Exception as exc:
         logger.warning("Blacklist check failed: %s", exc)
-        return ""
+        return f"Command blocked: safety check failed: {exc}"
     if blocked:
         return f"Command blocked by safety policy: {pattern}"
     return ""

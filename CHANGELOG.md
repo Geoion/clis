@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.17 (2026-12-26)
+
+- Each turn appends a JSONL run log under `~/.clis/logs/runs/<session_id>.jsonl` with model tokens, duration, tool results, retries, permission decisions, and the turn outcome. `CLIS_RUN_LOG=0` disables it. Log write failures do not stop the turn.
+- Optional wall-clock and token caps stop an unfinished turn. `done.meta.outcome` is `completed`, `step_cap`, `wall_clock`, or `token_budget`. `clis -p` exits 3 when the turn is incomplete.
+- `clis -p --permission full|workspace|readonly` sets the headless permission tier. The default stays `full`. A failed blacklist check now refuses the command.
+- After a successful `edit_file` or `write_file` that changes a file, CLIS appends new syntax, JSON, and error-level linter findings to that same tool result. Tests stay off unless `.clis/sensor.yaml` or `CLIS_SENSOR_TEST` sets a command. `CLIS_SENSOR=0` turns the checker off.
+
 ## 0.2.16 (2026-12-24)
 
 - `clis doctor` and TUI `/doctor` print an observe-only runtime memory section: RAM, compressed memory, swap, and each runtime's pid list, RSS, and physical footprint. `/doctor memory off` hides that section for the current TUI session. CLIS does not limit those processes.
