@@ -22,6 +22,7 @@ def run_print(
     query: str,
     config_manager: Optional[ConfigManager] = None,
     verbose: bool = False,
+    permission: str = "full",
 ) -> int:
     """
     Run a single headless turn and print the final result to stdout.
@@ -45,6 +46,16 @@ def run_print(
     except (ValueError, OSError):
         pass
 
+    from clis.agent.headless_policy import normalize_headless_permission
+
+    tier = normalize_headless_permission(permission)
+    if not tier:
+        click.echo(
+            "Error: --permission must be full, workspace, or readonly.",
+            err=True,
+        )
+        return 1
+
     session_manager = SessionManager()
     session = session_manager.create()
     agent = SessionAgent(
@@ -52,6 +63,7 @@ def run_print(
         config_manager=config_manager,
         session_manager=session_manager,
         auto_approve=True,
+        headless_permission=tier,
     )
 
     code = 0
