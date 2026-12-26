@@ -168,6 +168,8 @@ The model sees seven tools:
 
 Git and Docker are not separate tools. If the query mentions them, the matching skill in `skills/git.md` or `skills/docker.md` is appended, and the model uses `execute_command`. Other markdown skills in the built-in folder or `~/.clis/skills` are appended when the query matches the skill name. `clis skill` can add more.
 
+After a successful `edit_file` or `write_file` that changes a file, CLIS checks that file and appends only new findings to the same tool result. The default checks are Python syntax, JSON parsing, and error-level linter findings when a project linter is already installed. Style warnings stay out of the prompt. Tests do not run unless `.clis/sensor.yaml` sets `test_command` or `CLIS_SENSOR_TEST` is set. Set `CLIS_SENSOR=0`, or `enabled: false` in `.clis/sensor.yaml`, to turn the checker off. `CLIS_SENSOR_LINTER=0` keeps the cheap syntax checks and skips the linter.
+
 The TUI asks before `write_file`, `edit_file`, and `execute_command`. The prompt shows the command or a short diff, and Allow once, Allow session, or Deny stay on screen. `/settings` can change `permission_mode` to `accept_edits`, `bypass`, or `plan`. Commands that match the blacklist in `~/.clis/config/safety.yaml` fail without asking. `clis -p` still runs without a confirmation prompt. Tool cards highlight shell commands and source, and keep spaces when a long line wraps.
 
 `read_file` can reopen a compacted tool result with `artifact:<id>`. Relative paths resolve against the session directory.
