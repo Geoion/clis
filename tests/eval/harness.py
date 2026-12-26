@@ -198,10 +198,21 @@ def run_scripted(
     done = [event for event in events if event.type == "done"]
     if done:
         record.stdout = done[-1].content or ""
+        outcome = str((done[-1].meta or {}).get("outcome") or "completed")
+        if outcome != "completed":
+            from clis.agent.budget import EXIT_INCOMPLETE, INCOMPLETE_OUTCOMES
+
+            if outcome in INCOMPLETE_OUTCOMES:
+                record.exit_code = EXIT_INCOMPLETE
+                record.stderr = done[-1].content or ""
     errors = [event for event in events if event.type == "error"]
     if errors:
         record.exit_code = 1
         record.stderr = errors[-1].content or ""
+    cancelled = [event for event in events if event.type == "cancelled"]
+    if cancelled:
+        record.exit_code = 130
+        record.stderr = cancelled[-1].content or ""
     return record
 
 
