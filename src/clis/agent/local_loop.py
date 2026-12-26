@@ -1512,6 +1512,9 @@ class LocalToolLoop:
 
     def _execute(self, call: ToolCall) -> tuple:
         arguments = call.arguments if isinstance(call.arguments, dict) else {}
+        from clis.agent.sensors import append_edit_sensor, capture_edit_baseline
+
+        baseline = capture_edit_baseline(call.name, arguments)
         try:
             result = self.executor.execute(call.name, arguments)
         except Exception as exc:
@@ -1520,6 +1523,8 @@ class LocalToolLoop:
         text = result.output or ""
         if result.error and not result.success:
             text = result.error if not text else f"{text}\n{result.error}"
+        if result.success:
+            text = append_edit_sensor(text, call.name, arguments, baseline)
         return text or ("ok" if result.success else "tool failed"), bool(result.success)
 
     def _note(self, name: str, arguments: dict) -> None:
