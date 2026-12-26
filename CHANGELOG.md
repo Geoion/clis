@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- After a successful `edit_file` or `write_file` that changes a file, CLIS appends new syntax, JSON, and error-level linter findings to that same tool result. Tests stay off unless `.clis/sensor.yaml` or `CLIS_SENSOR_TEST` sets a command. `CLIS_SENSOR=0` turns the checker off.
+
 ## 0.2.16 (2026-12-24)
 
 - `clis doctor` and TUI `/doctor` print an observe-only runtime memory section: RAM, compressed memory, swap, and each runtime's pid list, RSS, and physical footprint. `/doctor memory off` hides that section for the current TUI session. CLIS does not limit those processes.
