@@ -24,6 +24,16 @@ _OFF = frozenset({"0", "false", "off", "no"})
 _ERROR_CHARS = 200
 _HEAD_CHARS = 32
 _PATH_CHARS = 240
+TURN_OUTCOMES = frozenset(
+    {
+        "completed",
+        "step_cap",
+        "wall_clock",
+        "token_budget",
+        "cancelled",
+        "error",
+    }
+)
 
 _lock = threading.Lock()
 _turn: Optional["_TurnState"] = None
@@ -239,9 +249,10 @@ def finish_turn(
         unfinished = sum(1 for item in todos if str(item.get("status") or "") != "done")
         written = list(getattr(getattr(current, "task_state", None), "files_written", None) or [])
         wall_ms = int((time.monotonic() - state.started) * 1000.0)
+        recorded = outcome if outcome in TURN_OUTCOMES else (outcome or "error")
         emit(
             "turn_end",
-            outcome=outcome or "error",
+            outcome=recorded,
             steps=int(steps if steps is not None else state.model_calls),
             wall_ms=wall_ms,
             prompt_tokens=state.prompt_tokens,
@@ -347,7 +358,7 @@ def note_tool_call(
 
 
 def note_permission(tool: str, decision: str, arguments: Any = None) -> None:
-    """Log allow_once, allow_session, deny, auto, plan, or blacklist."""
+    """Log allow_once, allow_session, deny, auto, plan, blacklist, or a headless deny."""
     try:
         if decision in ("deny", "plan", "blacklist"):
             with _lock:
@@ -434,9 +445,14 @@ def deny_kind(reason: str) -> str:
     text = (reason or "").lower()
     if "plan mode" in text:
         return "plan"
-    if "safety policy" in text or "blocked by" in text:
+    if (
+        "safety policy" in text
+        or "blocked by" in text
+        or "safety check failed" in text
+        or text.startswith("command blocked")
+    ):
         return "blacklist"
-    if "refused" in text:
+    if "refused" in text or "refuses" in text or "headless" in text:
         return "deny"
     if text:
         return "other"
@@ -444,8 +460,10 @@ def deny_kind(reason: str) -> str:
 
 
 def steer_kind(steer_text: str) -> str:
-    """Map a steer prompt back to settle, repeat, failure, or cutoff."""
+    """Map a steer prompt back to settle, repeat, failure, cutoff, or budget."""
     text = steer_text or ""
+    if "turn budget" in text or "budget is nearly used" in text:
+        return "budget"
     if "step budget" in text or "nearly used" in text:
         return "settle"
     if "repeated" in text:
