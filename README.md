@@ -60,7 +60,10 @@ clis -p "show git status"
 clis -p "commit the modified files"
 clis -p "list running containers"
 clis -p "find TODOs in Python files"
+clis -p --max-seconds 120 --max-tokens 200000 "fix the failing test"
 ```
+
+A headless turn still stops at 32 model steps. Wall-clock and token caps stay off unless `llm.yaml` `budget.max_wall_seconds` / `budget.max_total_tokens`, `CLIS_MAX_SECONDS` / `CLIS_MAX_TOKENS`, or the `-p` flags set a positive limit. The token cap counts prompt plus completion tokens. The wall clock starts after runtime load, when packing begins. Hitting the step cap, wall clock, or token cap prints an incomplete report, leaves the task note active, and `clis -p` exits 3. Exit 0 is success, 1 is an error, 2 is the `clis run` stub, and 130 is cancel. If the model finishes while todos remain open, the reply notes those todos and the turn still counts as completed.
 
 ### TUI
 
