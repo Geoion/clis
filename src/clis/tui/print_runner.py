@@ -52,6 +52,7 @@ def run_print(
         config_manager=config_manager,
         session_manager=session_manager,
         auto_approve=True,
+        mode="print",
     )
 
     code = 0

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Each turn appends a JSONL run log under `~/.clis/logs/runs/<session_id>.jsonl` with model tokens, duration, tool results, retries, permission decisions, and the turn outcome. `CLIS_RUN_LOG=0` disables it. Log write failures do not stop the turn.
+
 ## 0.2.16 (2026-12-24)
 
 - `clis doctor` and TUI `/doctor` print an observe-only runtime memory section: RAM, compressed memory, swap, and each runtime's pid list, RSS, and physical footprint. `/doctor memory off` hides that section for the current TUI session. CLIS does not limit those processes.

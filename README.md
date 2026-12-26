@@ -204,6 +204,8 @@ Long sessions compact older history: tool output is shortened first, and older t
 
 `clis --debug` or `CLIS_TIMING=1` prints startup time and per-turn pack, model, and tool time.
 
+Each turn also appends a JSONL run log to `~/.clis/logs/runs/<session_id>.jsonl`. Lines record turn start and end, model calls (prompt and completion tokens, duration, attempt), model retries, tool results, permission decisions, steers, and compaction. File bodies are not written; a command is stored as length plus the first word. `CLIS_RUN_LOG=0` turns the log off. A write error does not stop the turn. The log stays on disk and is not added to the prompt.
+
 ## License
 
 Apache License 2.0. See [LICENSE](LICENSE).
