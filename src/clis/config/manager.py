@@ -245,7 +245,7 @@ class ConfigManager:
             parts = parts[1:]
         elif parts[0] in ("paths", "output", "editor", "language"):
             config = self.load_base_config()
-        elif parts[0] in ("provider", "api", "model", "runtime", "retry", "cost"):
+        elif parts[0] in ("provider", "api", "model", "runtime", "retry", "cost", "budget"):
             config = self.load_llm_config()
         else:
             config = self.load_safety_config()
@@ -286,7 +286,7 @@ class ConfigManager:
         elif parts[0] in ("paths", "output", "editor", "language"):
             config = self.load_base_config()
             save_func = self.save_base_config
-        elif parts[0] in ("provider", "api", "model", "runtime", "retry", "cost"):
+        elif parts[0] in ("provider", "api", "model", "runtime", "retry", "cost", "budget"):
             config = self.load_llm_config()
             save_func = self.save_llm_config
         else:

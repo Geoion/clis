@@ -641,6 +641,8 @@ def test_step_cap_done_is_not_empty(tmp_path: Path, monkeypatch):
     events = _run_scripted(tmp_path, monkeypatch, provider, session)
     done = [event for event in events if event.type == "done"]
     assert done and done[-1].content.strip()
+    assert done[-1].meta.get("outcome") == "step_cap"
+    assert "Turn incomplete: step_cap" in done[-1].content
 
 
 def test_retry_stops_after_cancel(tmp_path: Path, monkeypatch):
