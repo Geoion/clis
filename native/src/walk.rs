@@ -185,16 +185,23 @@ fn walker(root: &Path, recursive: bool) -> ignore::Walk {
 
 const INDEX_CAP: usize = 8;
 
+#[derive(Clone)]
+struct DirStamp {
+    path: PathBuf,
+    mtime: SystemTime,
+    names: Vec<String>,
+}
+
 struct WalkIndex {
     root: PathBuf,
     recursive: bool,
-    dirs: Vec<(PathBuf, SystemTime)>,
+    dirs: Vec<DirStamp>,
     files: Vec<PathBuf>,
 }
 
 struct WalkSnapshot {
     files: Vec<PathBuf>,
-    dirs: Vec<(PathBuf, SystemTime)>,
+    dirs: Vec<DirStamp>,
 }
 
 static INDEX: Mutex<Vec<WalkIndex>> = Mutex::new(Vec::new());
@@ -208,9 +215,29 @@ fn dir_mtime(path: &Path) -> Option<SystemTime> {
     fs::metadata(path).ok()?.modified().ok()
 }
 
-fn stamp_fresh(dirs: &[(PathBuf, SystemTime)]) -> bool {
-    dirs.iter()
-        .all(|(path, mtime)| dir_mtime(path).as_ref() == Some(mtime))
+fn dir_names(path: &Path) -> Option<Vec<String>> {
+    let mut names = Vec::new();
+    for entry in fs::read_dir(path).ok()? {
+        let entry = entry.ok()?;
+        names.push(entry.file_name().to_string_lossy().into_owned());
+    }
+    names.sort();
+    Some(names)
+}
+
+fn dir_stamp(path: &Path) -> Option<DirStamp> {
+    Some(DirStamp {
+        path: path.to_path_buf(),
+        mtime: dir_mtime(path)?,
+        names: dir_names(path)?,
+    })
+}
+
+fn stamp_fresh(dirs: &[DirStamp]) -> bool {
+    dirs.iter().all(|stamp| {
+        dir_mtime(&stamp.path).as_ref() == Some(&stamp.mtime)
+            && dir_names(&stamp.path).as_ref() == Some(&stamp.names)
+    })
 }
 
 fn cached_snapshot(root: &Path, recursive: bool) -> Option<Vec<PathBuf>> {
@@ -284,8 +311,8 @@ fn walk_shallow(root: &Path) -> WalkSnapshot {
             .map(|kind| kind.is_dir())
             .unwrap_or(false);
         if is_dir {
-            if let Some(mtime) = dir_mtime(path) {
-                dirs.push((path.to_path_buf(), mtime));
+            if let Some(stamp) = dir_stamp(path) {
+                dirs.push(stamp);
             }
             continue;
         }
@@ -343,14 +370,14 @@ pub fn candidate_files(root: &Path, globs: &GlobFilter, recursive: bool) -> Vec<
 
 struct FileCollector<'a> {
     files: &'a Mutex<Vec<PathBuf>>,
-    dirs: &'a Mutex<Vec<(PathBuf, SystemTime)>>,
+    dirs: &'a Mutex<Vec<DirStamp>>,
 }
 
 struct FileVisitor<'a> {
     files: &'a Mutex<Vec<PathBuf>>,
-    dirs: &'a Mutex<Vec<(PathBuf, SystemTime)>>,
+    dirs: &'a Mutex<Vec<DirStamp>>,
     local_files: Vec<PathBuf>,
-    local_dirs: Vec<(PathBuf, SystemTime)>,
+    local_dirs: Vec<DirStamp>,
 }
 
 impl<'s> ParallelVisitorBuilder<'s> for FileCollector<'s> {
@@ -375,8 +402,8 @@ impl ParallelVisitor for FileVisitor<'_> {
             .map(|kind| kind.is_dir())
             .unwrap_or(false);
         if is_dir {
-            if let Some(mtime) = dir_mtime(path) {
-                self.local_dirs.push((path.to_path_buf(), mtime));
+            if let Some(stamp) = dir_stamp(path) {
+                self.local_dirs.push(stamp);
             }
             return WalkState::Continue;
         }

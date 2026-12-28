@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.18 (2026-12-29)
+
+- Runtime load no longer waits the full 600s when Strata never becomes ready. A launch that exits, a live server with an empty `/v1/models` list, or a stopped engine fails with the observed HTTP state instead of a bare timeout. CLIS tries `POST /load` once after an engine stop.
+- Launch stdout and stderr go to `~/.clis/logs/runtime/<provider>-launch.log`. The TUI and `clis -p` show the load stage, elapsed seconds, and the latest log line. A failed start prints those log paths and `clis runtime status`, `clis runtime apply --restart`, or `clis doctor`.
+- The native walk cache also checks directory entry names, so a newly created file is listed even when the directory mtime does not change.
+
 ## 0.2.17 (2026-12-26)
 
 - Each turn appends a JSONL run log under `~/.clis/logs/runs/<session_id>.jsonl` with model tokens, duration, tool results, retries, permission decisions, and the turn outcome. `CLIS_RUN_LOG=0` disables it. Log write failures do not stop the turn.

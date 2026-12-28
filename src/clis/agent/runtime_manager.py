@@ -25,12 +25,13 @@ from clis.agent.runtime_ctl import (
     _candidate_urls,
     detect_local_runtimes,
     llamacpp_argv,
+    model_names_from_payload,
     runtime_binary,
     unsloth_argv,
 )
 from clis.config.models import LLMConfig
 from clis.config.profiles import DEFAULT_BASE_URLS, LOCAL_PROVIDERS, is_local_provider
-from clis.utils.platform import get_clis_dir
+from clis.utils.platform import get_clis_dir, get_logs_dir
 
 _OLLAMA_APP = Path("/Applications/Ollama.app")
 _ACTIONS = ("install", "upgrade", "start", "stop", "models", "pull", "rm")
@@ -38,6 +39,21 @@ LOAD_TIMEOUT_SECONDS = 600
 LOAD_POLL_SECONDS = 0.5
 _LOAD_LOCK = threading.Lock()
 _LOAD_PROBE_TIMEOUT = 1.0
+# After ``strata launch --no-tui`` returns, the HTTP port should already answer.
+LAUNCH_EXIT_GRACE_SECONDS = 8.0
+# A live server with an empty model list is still loading only while logs move.
+EMPTY_MODEL_STALL_SECONDS = 20.0
+_STRATA_LOADING_EXIT = 6
+_LOG_TAIL_BYTES = 16384
+_LOG_TAIL_LINES = 8
+_LAUNCH_LOG_HANDLES: dict = {}
+_ENGINE_STOP_MARKERS = (
+    "engine stopped unexpectedly",
+    "killed by signal",
+    "sigabrt",
+    "abort trap",
+    "the engine stopped",
+)
 
 
 @dataclass
@@ -59,6 +75,124 @@ def runtime_dir() -> Path:
 
 def pid_path(provider: str) -> Path:
     return runtime_dir() / f"{provider}.pid"
+
+
+def launch_log_path(provider: str, *, create: bool = False) -> Path:
+    """Captured stdout/stderr from the last CLIS launch of this runtime."""
+    folder = get_logs_dir() / "runtime"
+    if create:
+        folder.mkdir(parents=True, exist_ok=True)
+    return folder / f"{provider}-launch.log"
+
+
+def _tail_lines(path: Path, limit: int = _LOG_TAIL_LINES) -> List[str]:
+    """Return the last non-empty lines of a log file, or an empty list."""
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return []
+    text = data[-_LOG_TAIL_BYTES:].decode("utf-8", errors="replace")
+    lines = [line.rstrip() for line in text.splitlines() if line.strip()]
+    return lines[-limit:]
+
+
+def _open_launch_log(provider: str, argv: List[str]):
+    """Append a launch header and keep the handle open for the child process."""
+    path = launch_log_path(provider, create=True)
+    handle = open(path, "a", encoding="utf-8")
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+    handle.write(f"\n--- {stamp} {' '.join(argv)} ---\n")
+    handle.flush()
+    previous = _LAUNCH_LOG_HANDLES.get(provider)
+    if previous is not None:
+        try:
+            previous.close()
+        except OSError:
+            pass
+    _LAUNCH_LOG_HANDLES[provider] = handle
+    return handle
+
+
+def strata_state_dir() -> Path:
+    return Path.home() / ".local" / "state" / "strata"
+
+
+def strata_log_paths(config: Optional[LLMConfig] = None) -> List[Path]:
+    """Known Strata and CLIS launch logs, newest existing files first."""
+    found: List[Path] = []
+    launch_log = launch_log_path("strata")
+    if launch_log.is_file():
+        found.append(launch_log)
+    model = ""
+    context = ""
+    if config is not None:
+        model = (config.runtime.model or config.model.name or "").strip().lower()
+        context = (config.runtime.context or "").strip().lower()
+    state = strata_state_dir()
+    named = []
+    if model and context:
+        named.extend(
+            [
+                state / "runtime" / f"launch-{model}-{context}.server.log",
+                state / "launch" / f"{model}-{context}.engine.log",
+                state / "runtime" / f"launch-{model}-{context}.host.log",
+            ]
+        )
+    for path in named:
+        if path.is_file() and path not in found:
+            found.append(path)
+    for folder, pattern in (
+        (state / "runtime", "*.server.log"),
+        (state / "launch", "*.engine.log"),
+        (state / "runtime", "*.host.log"),
+    ):
+        if not folder.is_dir():
+            continue
+        logs = sorted(folder.glob(pattern), key=lambda item: item.stat().st_mtime, reverse=True)
+        for path in logs[:2]:
+            if path not in found:
+                found.append(path)
+    return found
+
+
+def runtime_log_paths(config: LLMConfig) -> List[Path]:
+    """Log files that explain a failed or in-progress runtime start."""
+    if config.provider == "strata":
+        return strata_log_paths(config)
+    path = launch_log_path(config.provider)
+    return [path] if path.is_file() else [path]
+
+
+def latest_runtime_log_line(config: LLMConfig) -> str:
+    """Newest useful line from the runtime launch or server logs."""
+    for path in runtime_log_paths(config):
+        lines = _tail_lines(path, limit=20)
+        for line in reversed(lines):
+            text = line.strip()
+            if text and not text.startswith("--- "):
+                return text
+    return ""
+
+
+def strata_engine_stopped(config: Optional[LLMConfig] = None) -> bool:
+    """True when the newest Strata logs say the engine died after the last ready."""
+    lines: List[str] = []
+    for path in strata_log_paths(config):
+        lines.extend(_tail_lines(path, limit=80))
+    last_stop = -1
+    last_ready = -1
+    for index, line in enumerate(lines):
+        lowered = line.lower()
+        if any(marker in lowered for marker in _ENGINE_STOP_MARKERS):
+            last_stop = index
+        if (
+            lowered.startswith("ready:")
+            or "almost ready" in lowered
+            or "starting the engine" in lowered
+            or "reading the model's weights" in lowered
+        ):
+            last_ready = index
+    return last_stop > last_ready
 
 
 def _run(argv: List[str], timeout: int = 120) -> subprocess.CompletedProcess:
@@ -203,6 +337,8 @@ def record_started_process(provider: str, pid: int, argv: List[str]) -> None:
 
 
 def _write_owned_marker(provider: str, argv: List[str]) -> None:
+    # ``strata launch --no-tui`` daemonizes and returns, so the launch pid is
+    # gone. Stop uses ``strata launch --stop`` rather than this placeholder.
     record_started_process(provider, 0, argv)
 
 
@@ -252,6 +388,9 @@ def _owned_process(record: dict):
     return proc
 
 
+_LAUNCHED_PROCESSES: dict = {}
+
+
 def _server_running(config: LLMConfig) -> bool:
     for item in detect_local_runtimes():
         if item.provider == config.provider:
@@ -287,10 +426,21 @@ def start_runtime(config: LLMConfig) -> RuntimeResult:
         argv = strata_argv(config, plan=False, restart=False)
         proc = _run(argv, timeout=180)
         text = _text(proc)
+        log_path = launch_log_path("strata", create=True)
+        try:
+            with open(log_path, "a", encoding="utf-8") as handle:
+                stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+                handle.write(f"\n--- {stamp} {' '.join(argv)} ---\n")
+                if text:
+                    handle.write(text + "\n")
+                handle.write(f"exit {proc.returncode}\n")
+        except OSError:
+            pass
         if proc.returncode == 0:
             _write_owned_marker("strata", argv)
+        log_note = f"\nLaunch log: {log_path}"
         return RuntimeResult(
-            message=f"$ {' '.join(argv)}\n{text or 'ok'}",
+            message=f"$ {' '.join(argv)}\n{text or 'ok'}{log_note}",
             argv=argv,
             ok=proc.returncode == 0,
         )
@@ -310,23 +460,34 @@ def start_runtime(config: LLMConfig) -> RuntimeResult:
             message=f"{config.provider} is not a local runtime.", argv=[], ok=False
         )
 
+    log_handle = None
     try:
+        log_handle = _open_launch_log(config.provider, argv)
         proc = subprocess.Popen(  # noqa: S603
             argv,
             start_new_session=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stdout=log_handle,
+            stderr=subprocess.STDOUT,
             env=env,
         )
     except OSError as exc:
+        if log_handle is not None:
+            try:
+                log_handle.close()
+            except OSError:
+                pass
         return RuntimeResult(
             message=f"Failed to start {config.provider}: {exc}",
             argv=argv,
             ok=False,
         )
     record_started_process(config.provider, proc.pid, argv)
+    _LAUNCHED_PROCESSES[config.provider] = proc
     return RuntimeResult(
-        message=f"Started {config.provider} in the background:\n{' '.join(argv)}",
+        message=(
+            f"Started {config.provider} in the background:\n{' '.join(argv)}\n"
+            f"Launch log: {launch_log_path(config.provider, create=True)}"
+        ),
         argv=argv,
         ok=True,
     )
@@ -339,6 +500,10 @@ class LoadState:
     reachable: bool
     ready: bool
     detail: str = ""
+    stage: str = ""
+    observed: str = ""
+    models: Optional[List[str]] = None
+    health_loaded: Optional[bool] = None
 
 
 def format_load_status(provider: str, elapsed_s: float = 0.0, detail: str = "") -> str:
@@ -349,6 +514,13 @@ def format_load_status(provider: str, elapsed_s: float = 0.0, detail: str = "") 
     if elapsed_s >= 1:
         parts.append(f"{int(elapsed_s)}s")
     return " · ".join(parts)
+
+
+def _short_status_line(line: str, limit: int = 72) -> str:
+    text = " ".join((line or "").split())
+    if len(text) <= limit:
+        return text
+    return text[: limit - 1] + "…"
 
 
 def _load_headers(config: LLMConfig) -> dict:
@@ -362,6 +534,38 @@ def _http_get(url: str, headers: Optional[dict] = None):
         return requests.get(url, headers=headers or {}, timeout=_LOAD_PROBE_TIMEOUT)
     except requests.RequestException:
         return None
+
+
+def _http_post(url: str, headers: Optional[dict] = None, payload: Optional[dict] = None):
+    try:
+        merged = {"Content-Type": "application/json"}
+        if headers:
+            merged.update(headers)
+        return requests.post(
+            url,
+            headers=merged,
+            json=payload if payload is not None else {},
+            timeout=5,
+        )
+    except requests.RequestException:
+        return None
+
+
+def _response_json(response) -> Optional[dict]:
+    if response is None:
+        return None
+    try:
+        payload = response.json()
+    except ValueError:
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _models_url(base: str) -> str:
+    trimmed = (base or "").rstrip("/")
+    if trimmed.endswith("/v1"):
+        return trimmed + "/models"
+    return trimmed + "/v1/models"
 
 
 def _load_urls(config: LLMConfig) -> List[str]:
@@ -399,32 +603,154 @@ def short_load_detail(line: str) -> str:
     return ""
 
 
-def strata_load_detail() -> str:
-    """Read the newest Strata server log for the current load step."""
-    folder = Path.home() / ".local" / "state" / "strata" / "runtime"
-    if not folder.is_dir():
-        return ""
-    logs = sorted(folder.glob("*.server.log"), key=lambda path: path.stat().st_mtime, reverse=True)
-    if not logs:
-        return ""
-    try:
-        lines = logs[0].read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        return ""
-    for line in reversed(lines[-80:]):
-        lowered = line.lower()
-        if (
-            lowered.startswith("ready:")
-            or "reading the prompt" in lowered
-            or "answering:" in lowered
-        ):
-            return ""
-        if "done:" in lowered:
-            return ""
-        detail = short_load_detail(line)
-        if detail:
-            return detail
+def strata_load_detail(config: Optional[LLMConfig] = None) -> str:
+    """Read the newest Strata logs for the current load step."""
+    paths = strata_log_paths(config)
+    if not paths:
+        folder = Path.home() / ".local" / "state" / "strata" / "runtime"
+        if folder.is_dir():
+            paths = sorted(
+                folder.glob("*.server.log"),
+                key=lambda path: path.stat().st_mtime,
+                reverse=True,
+            )
+    for path in paths:
+        lines = _tail_lines(path, limit=80)
+        for line in reversed(lines):
+            lowered = line.lower()
+            if (
+                lowered.startswith("ready:")
+                or "reading the prompt" in lowered
+                or "answering:" in lowered
+            ):
+                return ""
+            if "done:" in lowered:
+                return ""
+            if any(marker in lowered for marker in _ENGINE_STOP_MARKERS):
+                return "engine stopped"
+            detail = short_load_detail(line)
+            if detail:
+                return detail
     return ""
+
+
+def _probe_strata_load(config: LLMConfig, headers: dict) -> LoadState:
+    """Strata is ready only when health says loaded or ``/v1/models`` lists a model."""
+    health_ok = False
+    health_loaded: Optional[bool] = None
+    models_http: Optional[int] = None
+    model_ids: List[str] = []
+    observed_bits: List[str] = []
+    saw_any = False
+    for base in _load_urls(config):
+        origin = server_origin(base)
+        health = _http_get(origin + "/health", headers)
+        models_resp = _http_get(_models_url(base), headers)
+        if health is None and models_resp is None:
+            observed_bits.append(f"{origin} connection refused")
+            continue
+        saw_any = True
+        if health is not None:
+            if health.status_code == 401:
+                return LoadState(
+                    reachable=True,
+                    ready=True,
+                    observed=f"{origin}/health HTTP 401",
+                )
+            if health.status_code == 200:
+                health_ok = True
+                payload = _response_json(health)
+                if payload is None:
+                    health_loaded = True
+                elif "loaded" in payload:
+                    health_loaded = bool(payload.get("loaded"))
+                observed_bits.append(
+                    f"{origin}/health HTTP 200"
+                    + ("" if health_loaded is None else f" loaded={str(health_loaded).lower()}")
+                )
+            else:
+                observed_bits.append(f"{origin}/health HTTP {health.status_code}")
+        if models_resp is not None:
+            models_http = models_resp.status_code
+            if models_resp.status_code == 401:
+                return LoadState(
+                    reachable=True,
+                    ready=True,
+                    observed=f"{_models_url(base)} HTTP 401",
+                )
+            if models_resp.status_code == 200:
+                payload = _response_json(models_resp) or {}
+                model_ids = model_names_from_payload(payload)
+                observed_bits.append(f"{_models_url(base)} HTTP 200 data={model_ids or '[]'}")
+            else:
+                observed_bits.append(f"{_models_url(base)} HTTP {models_resp.status_code}")
+        if health_ok or models_http == 200:
+            break
+    observed = "; ".join(observed_bits[-3:])
+    if not health_ok and models_http != 200:
+        return LoadState(
+            reachable=False,
+            ready=False,
+            detail="waiting for port",
+            stage="waiting for port",
+            observed=observed or "connection refused",
+        )
+    if health_loaded is True or model_ids:
+        return LoadState(
+            reachable=True,
+            ready=True,
+            observed=observed,
+            models=model_ids,
+            health_loaded=health_loaded,
+        )
+    if health_loaded is False or (models_http == 200 and not model_ids):
+        detail = strata_load_detail(config)
+        if not detail:
+            detail = "waiting for model list" if not model_ids else "loading model"
+        if strata_engine_stopped(config):
+            detail = "engine stopped"
+        return LoadState(
+            reachable=True,
+            ready=False,
+            detail=detail,
+            stage="waiting for model list",
+            observed=observed,
+            models=model_ids,
+            health_loaded=health_loaded,
+        )
+    # Health answered without a loaded flag and the model list was unavailable.
+    if health_ok and models_http is None:
+        return LoadState(
+            reachable=True,
+            ready=True,
+            observed=observed,
+            health_loaded=health_loaded,
+        )
+    if not saw_any:
+        observed = observed or "connection refused"
+    return LoadState(
+        reachable=health_ok or models_http == 200,
+        ready=False,
+        detail="waiting for model list",
+        stage="waiting for model list",
+        observed=observed,
+        models=model_ids,
+        health_loaded=health_loaded,
+    )
+
+
+def wake_strata_engine(config: LLMConfig) -> bool:
+    """Ask a live Strata server to load the engine after a crash or unload."""
+    headers = _load_headers(config)
+    for base in _load_urls(config):
+        origin = server_origin(base)
+        response = _http_post(origin + "/load", headers, {})
+        if response is not None and response.status_code < 500:
+            return True
+        response = _http_post(origin + "/v1/load", headers, {})
+        if response is not None and response.status_code < 500:
+            return True
+    return False
 
 
 def probe_runtime_load(config: LLMConfig) -> LoadState:
@@ -432,27 +758,7 @@ def probe_runtime_load(config: LLMConfig) -> LoadState:
     headers = _load_headers(config)
     provider = config.provider
     if provider == "strata":
-        for base in _load_urls(config):
-            response = _http_get(server_origin(base) + "/health", headers)
-            if response is None:
-                continue
-            if response.status_code == 401:
-                return LoadState(reachable=True, ready=True)
-            if response.status_code != 200:
-                continue
-            try:
-                payload = response.json()
-            except ValueError:
-                return LoadState(reachable=True, ready=True)
-            loaded = payload.get("loaded") if isinstance(payload, dict) else True
-            if loaded is False:
-                return LoadState(
-                    reachable=True,
-                    ready=False,
-                    detail=strata_load_detail() or "loading model",
-                )
-            return LoadState(reachable=True, ready=True)
-        return LoadState(reachable=False, ready=False, detail="starting")
+        return _probe_strata_load(config, headers)
     if provider == "llamacpp":
         saw_loading = False
         for base in _load_urls(config):
@@ -460,15 +766,37 @@ def probe_runtime_load(config: LLMConfig) -> LoadState:
             if response is None:
                 models = _http_get(base.rstrip("/") + "/models", headers)
                 if models is not None and models.status_code in (200, 401):
-                    return LoadState(reachable=True, ready=True)
+                    payload = _response_json(models) or {}
+                    names = model_names_from_payload(payload)
+                    if models.status_code == 401 or names:
+                        return LoadState(reachable=True, ready=True, models=names)
+                    return LoadState(
+                        reachable=True,
+                        ready=False,
+                        detail="waiting for model list",
+                        stage="waiting for model list",
+                        observed=f"{base.rstrip('/')}/models HTTP 200 data=[]",
+                        models=names,
+                    )
                 continue
             if response.status_code in (200, 401):
                 return LoadState(reachable=True, ready=True)
             if response.status_code == 503:
                 saw_loading = True
         if saw_loading:
-            return LoadState(reachable=True, ready=False, detail="loading model")
-        return LoadState(reachable=False, ready=False)
+            return LoadState(
+                reachable=True,
+                ready=False,
+                detail="loading model",
+                stage="loading model",
+            )
+        return LoadState(
+            reachable=False,
+            ready=False,
+            detail="waiting for port",
+            stage="waiting for port",
+            observed="connection refused",
+        )
     if provider == "ollama":
         for base in _load_urls(config):
             response = _http_get(base.rstrip("/") + "/api/tags", headers)
@@ -476,13 +804,42 @@ def probe_runtime_load(config: LLMConfig) -> LoadState:
                 continue
             if ollama_model_loaded(config, base):
                 return LoadState(reachable=True, ready=True)
-            return LoadState(reachable=True, ready=False, detail="loading model")
-        return LoadState(reachable=False, ready=False)
+            return LoadState(
+                reachable=True,
+                ready=False,
+                detail="loading model",
+                stage="loading model",
+                observed=f"{base.rstrip('/')}/api/tags HTTP {response.status_code}",
+            )
+        return LoadState(
+            reachable=False,
+            ready=False,
+            detail="waiting for port",
+            stage="waiting for port",
+            observed="connection refused",
+        )
     for base in _load_urls(config):
         response = _http_get(base.rstrip("/") + "/models", headers)
         if response is not None and response.status_code in (200, 401):
-            return LoadState(reachable=True, ready=True)
-    return LoadState(reachable=False, ready=False)
+            payload = _response_json(response) or {}
+            names = model_names_from_payload(payload)
+            if response.status_code == 401 or names:
+                return LoadState(reachable=True, ready=True, models=names)
+            return LoadState(
+                reachable=True,
+                ready=False,
+                detail="waiting for model list",
+                stage="waiting for model list",
+                observed=f"{base.rstrip('/')}/models HTTP 200 data=[]",
+                models=names,
+            )
+    return LoadState(
+        reachable=False,
+        ready=False,
+        detail="waiting for port",
+        stage="waiting for port",
+        observed="connection refused",
+    )
 
 
 def ollama_names_match(wanted: str, reported: str) -> bool:
@@ -599,14 +956,21 @@ def _spawn_strata(config: LLMConfig) -> tuple:
     if shutil.which("strata") is None:
         return None, [], RuntimeResult(message="strata is not on PATH.", argv=[], ok=False)
     argv = strata_argv(config, plan=False, restart=False)
+    log_handle = None
     try:
+        log_handle = _open_launch_log("strata", argv)
         proc = subprocess.Popen(  # noqa: S603
             argv,
             start_new_session=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stdout=log_handle,
+            stderr=subprocess.STDOUT,
         )
     except OSError as exc:
+        if log_handle is not None:
+            try:
+                log_handle.close()
+            except OSError:
+                pass
         return (
             None,
             argv,
@@ -616,7 +980,84 @@ def _spawn_strata(config: LLMConfig) -> tuple:
                 ok=False,
             ),
         )
+    _LAUNCHED_PROCESSES["strata"] = proc
     return proc, argv, RuntimeResult(message="starting strata", argv=argv, ok=True)
+
+
+def _launcher_exit_code(launcher) -> Optional[int]:
+    if launcher is None:
+        return None
+    code = launcher.poll()
+    if code is None:
+        return None
+    return int(code)
+
+
+def format_runtime_failure(
+    config: LLMConfig,
+    *,
+    reason: str,
+    state: Optional[LoadState] = None,
+    launcher=None,
+    elapsed: float = 0.0,
+) -> str:
+    """Explain a readiness failure with the observed HTTP state and log tails."""
+    lines = [reason.rstrip(".") + "."]
+    if state is not None:
+        observed = state.observed or (
+            "server reachable but not ready" if state.reachable else "connection refused"
+        )
+        lines.append(f"Observed: {observed}.")
+        if state.models is not None and not state.models:
+            lines.append("The live /v1/models list is empty.")
+        if state.health_loaded is False:
+            lines.append("Strata /health reported loaded=false.")
+    code = _launcher_exit_code(launcher)
+    if code is not None:
+        lines.append(f"Launch process exited with code {code}.")
+    elif launcher is not None:
+        lines.append("Launch process is still running.")
+    if elapsed >= 1:
+        lines.append(f"Waited {int(elapsed)}s.")
+    log_paths = runtime_log_paths(config)
+    tails: List[str] = []
+    for path in log_paths:
+        recent = _tail_lines(path, limit=6)
+        if not recent:
+            continue
+        tails.append(f"{path}:")
+        tails.extend(f"  {item}" for item in recent)
+    if tails:
+        lines.append("Last log lines:")
+        lines.extend(tails)
+    if log_paths:
+        lines.append("Logs:")
+        lines.extend(f"  {path}" for path in log_paths)
+    lines.append("Recovery: clis runtime status; clis runtime apply --restart; clis doctor.")
+    return "\n".join(lines)
+
+
+def _load_detail_phrase(config: LLMConfig, state: LoadState, launched: bool) -> str:
+    """Stage text for the TUI and CLI while a runtime is still coming up."""
+    parts: List[str] = []
+    if not launched and not state.reachable:
+        parts.append("starting process")
+    elif state.stage:
+        parts.append(state.stage)
+    elif state.detail:
+        parts.append(state.detail)
+    elif not state.reachable:
+        parts.append("waiting for port")
+    else:
+        parts.append("loading model")
+    if state.detail and state.detail not in parts:
+        parts.append(state.detail)
+    log_line = latest_runtime_log_line(config)
+    mapped = short_load_detail(log_line) if log_line else ""
+    snippet = mapped or _short_status_line(log_line)
+    if snippet and snippet not in parts and snippet != state.detail:
+        parts.append(snippet)
+    return " · ".join(part for part in parts if part)
 
 
 def iter_runtime_ready(
@@ -637,6 +1078,10 @@ def iter_runtime_ready(
         launcher = None
         argv: List[str] = []
         last_phrase = ""
+        launcher_exited_at: Optional[float] = None
+        empty_since: Optional[float] = None
+        woke_engine = False
+        woke_at: Optional[float] = None
         while True:
             if cancelled is not None and cancelled():
                 return RuntimeResult(
@@ -663,7 +1108,15 @@ def iter_runtime_ready(
                 else:
                     spawned = start_runtime(config)
                     argv = list(spawned.argv)
+                    launcher = _LAUNCHED_PROCESSES.get(config.provider)
                 if not spawned.ok:
+                    spawned.message = format_runtime_failure(
+                        config,
+                        reason=spawned.message or f"Failed to start {config.provider}",
+                        state=state,
+                        launcher=launcher,
+                        elapsed=elapsed,
+                    )
                     return spawned
                 launched = True
             if start and config.provider == "ollama" and state.reachable and not state.ready:
@@ -671,31 +1124,135 @@ def iter_runtime_ready(
                 warmup_error = ollama_warmup_error()
                 if warmup_error:
                     return RuntimeResult(
-                        message=f"Ollama could not load {config.model.name}: {warmup_error}",
+                        message=format_runtime_failure(
+                            config,
+                            reason=(f"Ollama could not load {config.model.name}: {warmup_error}"),
+                            state=state,
+                            launcher=launcher,
+                            elapsed=elapsed,
+                        ),
                         argv=argv,
                         ok=False,
                     )
+            empty_models = (
+                state.reachable
+                and not state.ready
+                and state.models is not None
+                and not state.models
+            )
+            if empty_models:
+                if empty_since is None:
+                    empty_since = time.monotonic()
+            else:
+                empty_since = None
+            engine_dead = config.provider == "strata" and (
+                state.detail == "engine stopped" or strata_engine_stopped(config)
+            )
+            stalled_empty = (
+                empty_since is not None
+                and (time.monotonic() - empty_since) >= EMPTY_MODEL_STALL_SECONDS
+                and not strata_load_detail(config)
+            )
             if (
-                launcher is not None
-                and launcher.poll() is not None
-                and launcher.returncode not in (0, None)
-                and not state.reachable
+                start
+                and config.provider == "strata"
+                and state.reachable
+                and not state.ready
+                and not woke_engine
+                and (engine_dead or stalled_empty)
+            ):
+                woke_engine = True
+                woke_at = time.monotonic()
+                wake_strata_engine(config)
+                state = probe_runtime_load(config)
+                if state.ready:
+                    if launched and argv:
+                        _write_owned_marker("strata", argv)
+                    return RuntimeResult(
+                        message=f"{config.provider} is ready.",
+                        argv=argv,
+                        ok=True,
+                    )
+            code = _launcher_exit_code(launcher)
+            if code is not None and launcher_exited_at is None:
+                launcher_exited_at = time.monotonic()
+            if code is not None and not state.ready:
+                still_loading_exit = config.provider == "strata" and code in (
+                    0,
+                    _STRATA_LOADING_EXIT,
+                )
+                exited_for = (
+                    0.0 if launcher_exited_at is None else time.monotonic() - launcher_exited_at
+                )
+                if not still_loading_exit:
+                    return RuntimeResult(
+                        message=format_runtime_failure(
+                            config,
+                            reason=(
+                                f"{config.provider} launch exited with {code} "
+                                "before the server became ready"
+                            ),
+                            state=state,
+                            launcher=launcher,
+                            elapsed=elapsed,
+                        ),
+                        argv=argv,
+                        ok=False,
+                    )
+                if not state.reachable and exited_for >= LAUNCH_EXIT_GRACE_SECONDS:
+                    return RuntimeResult(
+                        message=format_runtime_failure(
+                            config,
+                            reason=(
+                                f"{config.provider} launch exited with {code} "
+                                "and the server never opened its port"
+                            ),
+                            state=state,
+                            launcher=launcher,
+                            elapsed=elapsed,
+                        ),
+                        argv=argv,
+                        ok=False,
+                    )
+            reload_detail = strata_load_detail(config) if config.provider == "strata" else ""
+            still_dead = engine_dead and reload_detail in ("", "engine stopped")
+            if (
+                still_dead
+                and woke_engine
+                and woke_at is not None
+                and (time.monotonic() - woke_at) >= EMPTY_MODEL_STALL_SECONDS
+                and not state.ready
             ):
                 return RuntimeResult(
-                    message=f"strata launch exited with {launcher.returncode}.",
+                    message=format_runtime_failure(
+                        config,
+                        reason=(
+                            f"{config.provider} HTTP server is up but the engine "
+                            "is stopped and /v1/models is empty"
+                        ),
+                        state=state,
+                        launcher=launcher,
+                        elapsed=elapsed,
+                    ),
                     argv=argv,
                     ok=False,
                 )
             if elapsed >= timeout:
                 return RuntimeResult(
-                    message=f"{config.provider} did not become ready within {timeout}s.",
+                    message=format_runtime_failure(
+                        config,
+                        reason=(f"{config.provider} did not become ready within {timeout}s"),
+                        state=state,
+                        launcher=launcher,
+                        elapsed=elapsed,
+                    ),
                     argv=argv,
                     ok=False,
                 )
             phrase = format_load_status(
                 config.provider,
                 elapsed,
-                state.detail or ("starting" if not state.reachable else "loading model"),
+                _load_detail_phrase(config, state, launched),
             )
             if phrase != last_phrase:
                 yield phrase
@@ -1225,6 +1782,17 @@ def format_status(config: Optional[LLMConfig] = None) -> str:
         lines.append(f"  {item.provider}{mark}: {installed}; {source}; {running}; {version}{model}")
         if item.models:
             lines.append("    models: " + ", ".join(item.models[:8]))
+        elif item.running:
+            lines.append("    models: none reported")
+        if item.provider == current and config is not None:
+            state = probe_runtime_load(config)
+            ready = "ready" if state.ready else ("loading" if state.reachable else "unreachable")
+            lines.append(f"    load: {ready}" + (f"; {state.detail}" if state.detail else ""))
+            if state.observed:
+                lines.append(f"    observed: {state.observed}")
+            for path in runtime_log_paths(config):
+                if path.is_file():
+                    lines.append(f"    log: {path}")
     return "\n".join(lines)
 
 
