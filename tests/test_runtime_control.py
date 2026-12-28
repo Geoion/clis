@@ -335,9 +335,14 @@ def test_load_status_and_strata_probe(monkeypatch):
         "clis.agent.runtime_manager._http_get",
         lambda url, headers=None: _Resp(200, {"status": "ok", "loaded": False}),
     )
-    monkeypatch.setattr("clis.agent.runtime_manager.strata_load_detail", lambda: "mapping experts")
+    monkeypatch.setattr(
+        "clis.agent.runtime_manager.strata_load_detail",
+        lambda config=None: "mapping experts",
+    )
     loading = probe_runtime_load(config)
-    assert loading == LoadState(reachable=True, ready=False, detail="mapping experts")
+    assert loading.reachable is True
+    assert loading.ready is False
+    assert loading.detail == "mapping experts"
 
     monkeypatch.setattr(
         "clis.agent.runtime_manager._http_get",
@@ -358,7 +363,6 @@ def test_load_status_and_strata_probe(monkeypatch):
 
 def test_ollama_ready_requires_the_loaded_model(monkeypatch):
     from clis.agent.runtime_manager import (
-        LoadState,
         begin_runtime_preload,
         ollama_names_match,
         probe_runtime_load,
@@ -389,7 +393,9 @@ def test_ollama_ready_requires_the_loaded_model(monkeypatch):
 
     monkeypatch.setattr("clis.agent.runtime_manager._http_get", fake_get)
     loading = probe_runtime_load(config)
-    assert loading == LoadState(reachable=True, ready=False, detail="loading model")
+    assert loading.reachable is True
+    assert loading.ready is False
+    assert loading.detail == "loading model"
 
     def loaded_get(url, headers=None):
         if url.endswith("/api/tags"):
